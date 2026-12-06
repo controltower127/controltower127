@@ -8,6 +8,8 @@ claim. Nothing here is a summary of intent: every block below is a transcript.
 | | |
 | --- | --- |
 | Repository | `controltower127/controltower127`, branch `main` |
+| Commit under test | `89897f5` (`feat(m0): bridge skeleton, three adapters (claude, codex, agy), ct127/v1, transport registry, gate`) |
+| Checkout | `git clone --depth 1` of the pushed `main`, then `scripts/verify_m0.sh` from the clone root |
 | Version | `0.3.2` |
 | OS | linux/amd64 |
 | Go | `go1.27.4 linux/amd64` |
@@ -82,7 +84,7 @@ PASS restart.replay_keeps_tail
 GATE m0 PASS 24/24  (discovery=3 tail=3 restart=ok loopback=ok readonly=ok schema=ok disclosure=3 redaction=ok)
 --- evidence ---
 command : ct127 gate m0 --fixtures fixtures
-duration: 473ms
+duration: 439ms
 os      : linux/amd64
 go      : go1.27.4
 version : 0.3.2
@@ -122,8 +124,10 @@ frames  : 25
   M0's acceptance says "Windows and Linux"; only Linux is recorded here.
 - **No PTY, guard, approval, or Telegram transport exists yet.** `lan_app` and `telegram` report `blocked:
   not_implemented` after acknowledgement. `approval.*` and `guard.event` are schema-defined but unemitted.
-- The gate ran from a clone of the working tree (same content), not from `git clone` of a pushed remote in CI.
-  Re-running `scripts/verify_m0.sh` after `git clone` is the same set of commands and is the reproduction step.
+- **CI was not run.** The recorded run is a `git clone --depth 1` of the pushed `main` on linux/amd64, executed by
+  hand; there is no workflow file yet, so "clean checkout" means "fresh clone", not "CI runner". Adding
+  `.github/workflows/m0.yml` (ubuntu-latest + windows-latest) is the next infrastructure step, and the Windows
+  half of the acceptance is still unrecorded.
 
 ## Reproduce
 

@@ -525,7 +525,8 @@ lib/demo/      DemoBridge: same schema, scripted fixtures — required for store
 Each gate also prints an **evidence block** (command, duration, OS, versions) that gets pasted into the milestone report — a green line alone is not a report.
 
 **M0 result (2026-12-07):** `GATE m0 PASS 24/24 (discovery=3 tail=3 restart=ok loopback=ok readonly=ok schema=ok disclosure=3 redaction=ok)`,
-executed by `scripts/verify_m0.sh` from a clean checkout on linux/amd64, Go 1.27.4. Full output: `docs/EVIDENCE.md`.
+executed by `scripts/verify_m0.sh` on a fresh `git clone` of `89897f5` (linux/amd64, Go 1.27.4). Full output and the
+list of things it does **not** prove (no real agent capture, no Windows run, no CI workflow yet): `docs/EVIDENCE.md`.
 
 ---
 
