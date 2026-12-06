@@ -121,6 +121,7 @@ Three engineering details worth copying as *principles*:
 | cwd | `conversations/<id>.db`, SQLite, `trajectory_metadata_blob` holding a protobuf with a `file://` URI — needs `node:sqlite`, i.e. **Node ≥ 22.5** (`antigravity.ts:115-165`) |
 | Without SQLite | conversation is skipped and one warning is printed (`sqliteMissingWarning`) |
 | Capability in the reference | **observe only** — no input path anywhere in the codebase |
+| Note (v0.3.2) | Antigravity's official terminal build is `agy` (a TUI, installed from `antigravity.google/cli`). It stores `brain/<conversation>/.system_generated/logs/transcript.jsonl` and a root `history.jsonl` of `{display, timestamp, workspace, conversationId}`. Our `agy` adapter reads the transcript and takes `cwd` from `history.jsonl`, so **no SQLite dependency** is needed (E1: public CLI docs and third-party adapter documentation, checked 2026-12-07). |
 
 ### 3.5 Grok Build — ACP session updates
 

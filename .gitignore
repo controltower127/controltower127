@@ -1,0 +1,13 @@
+# Binaries and local state
+/bin/
+/ct127
+/ct127.exe
+.ct127
+*.test
+*.out
+
+# Local bridge state (never commit tokens, session copies or audit rows)
+.controltower127/
+
+# rapid property-test failure artifacts (shrunk counterexamples are quoted in the PR)
+**/testdata/rapid/

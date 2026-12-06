@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://controltower127.dev/schema/ct127-v1.json",
+  "title": "ControlTower127 bridge frame (ct127/v1)",
+  "description": "One bridge→client frame. Every frame carries v, seq and ts; the type decides the payload. Unknown types and unknown properties are rejected so a client can tell a schema change from a bug.",
+  "type": "object",
+  "required": ["v", "seq", "ts", "type", "data"],
+  "additionalProperties": false,
+  "properties": {
+    "v": { "const": 1 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "ts": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$" },
+    "type": {
+      "enum": [
+        "hello",
+        "session.upsert",
+        "session.state",
+        "session.output",
+        "session.tool",
+        "approval.requested",
+        "approval.resolved",
+        "guard.event",
+        "usage",
+        "error"
+      ]
+    },
+    "sid": { "type": "string", "pattern": "^(claude|codex|agy|gemini|grok):[0-9a-f]{6}$" },
+    "data": { "type": "object" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "hello" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/hello" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session.upsert" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/sessionUpsert" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session.state" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/sessionState" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session.output" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/output" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "session.tool" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/tool" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "usage" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/usage" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "approval.requested" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/approvalRequested" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "approval.resolved" } } },
+      "then": {
+        "properties": { "data": { "$ref": "#/$defs/approvalResolved" } },
+        "required": ["sid"]
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "guard.event" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/guardEvent" } } }
+    },
+    {
+      "if": { "properties": { "type": { "const": "error" } } },
+      "then": { "properties": { "data": { "$ref": "#/$defs/error" } } }
+    }
+  ],
+  "$defs": {
+    "capabilities": {
+      "type": "object",
+      "required": ["observe", "instruct", "approve", "stop"],
+      "additionalProperties": false,
+      "properties": {
+        "observe": { "type": "boolean" },
+        "instruct": { "type": "boolean" },
+        "approve": { "type": "boolean" },
+        "stop": { "type": "boolean" }
+      }
+    },
+    "state": {
+      "enum": ["starting", "working", "waiting_input", "waiting_approval", "done", "stalled", "stopped", "unknown"]
+    },
+    "hello": {
+      "type": "object",
+      "required": ["bridge", "schema", "device", "demo", "agents", "transports"],
+      "additionalProperties": false,
+      "properties": {
+        "bridge": { "type": "string", "minLength": 1 },
+        "schema": { "const": 1 },
+        "device": {
+          "type": "object",
+          "required": ["name"],
+          "additionalProperties": false,
+          "properties": { "name": { "type": "string", "minLength": 1 } }
+        },
+        "demo": { "type": "boolean" },
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "capabilities", "when_owned", "note"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "capabilities": { "$ref": "#/$defs/capabilities" },
+              "when_owned": { "$ref": "#/$defs/capabilities" },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "transports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "state", "capabilities", "disclosure_version"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "enum": ["local_web", "lan_app", "telegram"] },
+              "state": { "enum": ["off", "on", "needs_ack", "blocked", "error"] },
+              "capabilities": { "$ref": "#/$defs/capabilities" },
+              "disclosure_version": { "type": "integer", "minimum": 1 },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "sessionUpsert": {
+      "type": "object",
+      "required": ["agent", "state", "detail", "cwd", "title", "since", "ownership", "capabilities"],
+      "additionalProperties": false,
+      "properties": {
+        "agent": { "enum": ["claude", "codex", "agy", "gemini", "grok"] },
+        "state": { "$ref": "#/$defs/state" },
+        "detail": { "type": "string", "maxLength": 40 },
+        "cwd": { "type": "string", "maxLength": 400 },
+        "title": { "type": "string", "maxLength": 120 },
+        "since": { "type": "string", "minLength": 10 },
+        "ownership": { "enum": ["owned", "observed"] },
+        "capabilities": { "$ref": "#/$defs/capabilities" }
+      }
+    },
+    "sessionState": {
+      "type": "object",
+      "required": ["state", "detail", "since"],
+      "additionalProperties": false,
+      "properties": {
+        "state": { "$ref": "#/$defs/state" },
+        "detail": { "type": "string", "maxLength": 40 },
+        "since": { "type": "string", "minLength": 10 }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["chunk", "eof"],
+      "additionalProperties": false,
+      "properties": {
+        "chunk": { "type": "string", "maxLength": 2000 },
+        "eof": { "type": "boolean" }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["tool", "phase", "ok", "sig"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "phase": { "enum": ["start", "end"] },
+        "ok": { "type": "boolean" },
+        "sig": { "type": "string", "pattern": "^([0-9a-f]{8})?$" }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["tokens_in", "tokens_out", "cache_read", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "tokens_in": { "type": "integer", "minimum": 0 },
+        "tokens_out": { "type": "integer", "minimum": 0 },
+        "cache_read": { "type": "integer", "minimum": 0 },
+        "source": { "enum": ["measured", "estimated"] }
+      }
+    },
+    "approvalRequested": {
+      "type": "object",
+      "required": ["id", "tool", "command_text", "cwd", "expires_at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "tool": { "type": "string", "minLength": 1 },
+        "command_text": { "type": "string", "minLength": 1 },
+        "cwd": { "type": "string" },
+        "expires_at": { "type": "string", "minLength": 10 }
+      }
+    },
+    "approvalResolved": {
+      "type": "object",
+      "required": ["id", "decision", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "decision": { "enum": ["allow", "deny"] },
+        "by": { "type": "string", "minLength": 1 }
+      }
+    },
+    "guardEvent": {
+      "type": "object",
+      "required": ["kind", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["budget_warn", "budget_exhausted", "loop_detected", "loop_suspected", "stopped", "cannot_stop"] },
+        "detail": { "type": "string" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "required": ["code", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

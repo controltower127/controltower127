@@ -4,10 +4,10 @@
 | --- | --- |
 | **Product** | ControlTower127 |
 | **Repo** | `controltower127/controltower127` |
-| **Version** | v0.3.1 — planning baseline, 2026-12-07 (milestone order set: the Telegram remote is **M1**, first; the phone app stays M2; see §9, §14) |
+| **Version** | v0.3.2 — 2026-12-07 (M0 implemented and gated; default skin, `agy`-first Antigravity, Telegram rooms and a danger-command default deny are decided; see §9, §14) |
 | **Owner** | `susudragon` (controltower127 org) |
 | **License** | MIT |
-| **Status** | Draft. No implementation yet. Every claim about feasibility below carries an evidence grade; unproven items are marked as assumptions, not facts. |
+| **Status** | **M0 is implemented and verified (E3):** `scripts/verify_m0.sh` prints `GATE m0 PASS 24/24` from a clean checkout (`docs/EVIDENCE.md`). Everything after M0 is still a draft: claims carry an evidence grade, and unproven items are marked as assumptions, not facts. |
 
 ---
 
@@ -110,6 +110,11 @@ IDs are stable; reference them in commits and issues.
 | F-204 | Per-session channel selection: each channel is off by default and enabled explicitly per session. | A freshly discovered session shows `radio: off, terminal: off, robot_hand: off`. |
 | F-205 | Every instruction is recorded: text, channel, session, time, result. | `GET /api/sessions/{id}/commands` returns the record; a refused instruction is recorded as refused with its reason. |
 
+**Channel priority (v0.3.2).** Terminal is the primary channel wherever the agent is a CLI. Antigravity is reached
+through its official terminal build **`agy`**, so it is a normal terminal-channel agent — observed from its
+transcript and instructed/stopped through an owned PTY. The robot hand is the **fallback** for the GUI-only IDE
+window (M3) and is not on the path for the operator's daily driver.
+
 ### 5.3 Guard: turn limits and loop break
 
 | ID | Requirement | Acceptance |
@@ -128,6 +133,7 @@ IDs are stable; reference them in commits and issues.
 | F-402 | Approve/deny from the phone with biometric confirmation; approval is single-use. | A replayed approval token is rejected with `approval_consumed`. |
 | F-403 | Approval requests expire (default 10 min) and expire to **deny**, never to allow. | An unanswered request after expiry leaves the session in `waiting_for_approval` with the request marked expired. |
 | F-404 | Destructive-pattern commands (force push, `rm -rf`, credential file writes, package publish) always require approval, even if the session had auto-approve enabled. | Test with a destructive command and auto-approve on: approval is still requested. |
+| F-405 | **Dangerous commands are blocked by default, not only approved.** The default list: `rm -rf` outside the session's temp dir, `sudo`/`su`/`doas`, any write under `~/.ssh/**` or other credential stores, reading `.env*`/`*.pem`/`*id_rsa*` into a tail, `chmod 777`, `curl … | sh`, `git push --force` on a default branch, package publish, DB `DROP`. The refusal is `guard.event{kind:"danger_blocked"}` with the pattern id, never the command text. | With auto-approve on and an approval never answered, a fixture that asks for `rm -rf ~/projects` and one that writes `~/.ssh/authorized_keys` are both refused before execution; the event log holds the pattern id and no command text; removing a pattern requires a changelog entry. |
 
 ### 5.5 Mobile remote (M2 scope, defined now)
 
@@ -193,6 +199,16 @@ Korean is the source of truth; the English line is the translation, and both cha
 | F-707 | The transport sends only derived `ct127/v1` summaries: state word, elapsed time, one redacted tail line (≤ 200 chars), command id and result, guard events. Never whole files, diffs, or unredacted output. The §7 redaction list runs **before** the transport sees the frame, so no code path can put a secret on the wire. | A fixture session whose output contains a registered fake token, an `OPENAI_API_KEY=` line and a private-key block produces outbound bodies containing none of those byte strings; a property test repeats the assertion over generated secrets (P3). |
 | F-708 | The Telegram transport exposes `watch` and `instruct` only (default `capabilities = ["watch","instruct"]`), plus notifications. It does **not** answer approvals: F-402 requires a biometric on a paired device, and Telegram has none. An approval request is announced with its exact command text (F-401) and a link back into the app; the decision stays in the app or the local web. | `/approve <id>` from an allowlisted ID returns `approval_not_available_on_transport` and is logged; `hello.transports.telegram.capabilities` contains no `approve`. |
 | F-709 | A command arriving over Telegram is recorded exactly like an app command — `transport: telegram`, `channel`, `text`, `result` — appears in the same command log, and obeys the same ownership rule (F-107) and the same guard. Disabling the transport ends polling within one long-poll cycle and edits the bot's status message to say it is off. | Command-log rows for the same instruction over app and Telegram differ only in `transport`/`id`; disabling ends `getUpdates` within `timeout+2 s` and a later message is not answered. |
+| F-710 | **Per-project topics.** A forum-enabled group gets one topic per working directory, named `#<project>`; the `cwd → topic_id` map is persisted in `state/telegram-topics.json`. `topics = false` selects the 1:1 single-chat mode, where every session is a line. Past Telegram's topic cap the bot reports `topic_limit_reached` rather than merging two projects. | Two fixture projects appear in two topics named after their folders; a third session in the same folder posts into the existing topic; a restart keeps the mapping; 1:1 mode shows all sessions in one chat with no topic creation calls. |
+| F-711 | **`@AI` mention routing.** Inside a project topic, `@claude`, `@codex`, `@agy`, `@gemini` select the target; `@all` broadcasts a status line. Without a mention the topic's sticky agent is used if alive, else the only live session; two or more candidates → an inline keyboard, and nothing is sent until the operator chooses. An unknown mention returns `mention_unknown` with the four valid names. | `@agy fix the test` reaches only the `agy` session and its command row records `transport: telegram`; `@gpt` gets `mention_unknown` and sends nothing; with two live agents and no mention the bot asks and waits. |
+| F-712 | **Baton-pass summary.** When the mention changes target within a topic, the bridge delivers a 3–5 line handoff summary of the previous agent's work — files changed, commit SHAs it observed, last state and open question — prefixed `[handoff from @<agent>]`, built from `ct127/v1` fields (not the transcript), redacted like any other frame, kept 24 h for retry, and sent through the same instruction channel so it obeys ownership (F-107) and the guard. | A `@claude` → `@codex` switch posts and delivers a summary naming the files and SHA the bridge observed, containing no transcript text and no secret from the F-707 fixture; with the previous session merely observed (not owned), the handoff is refused with `no_owned_session` instead of typing into it. |
+
+### 5.8 Skins: the presentation seam
+
+| ID | Requirement | Acceptance |
+| --- | --- | --- |
+| F-801 | The default skin is **`mini-3d-office`**: an angular low-poly 3D diorama office in the DS~3DS-era Pokémon / miniature-toy spirit — desks, monitors, one character per session, a `!` speech bubble on `waiting_approval`, and a looping sweat animation on `loop_detected`/`stalled` while the state word stays "quiet". It is a **data-only skin pack** (`tokens`, `layout`, `assets`) plus one builtin renderer; the bridge never learns a skin exists. | The skin renders all eight state words from `ct127/v1` alone; the `!` bubble appears on an approval frame and clears on its resolution; with the skin removed the app falls back to `cockpit` without a bridge restart; adding or editing the pack changes no file under `internal/` or `cmd/` (`git diff --name-only`). |
+| F-802 | Every skin change is data or app code, never a schema change. A skin that needs a field the schema lacks is a schema change with a version bump and a changelog entry — or it is not built. | A PR that adds a field for a skin without a schema version bump fails review; the schema gate (`schema/ct127-v1.json`) has no skin-specific branch. |
 
 ## §6 Non-functional requirements
 
@@ -243,11 +259,11 @@ Device    { id, name, token_hash, paired_at, last_seen_at, transports: [local_we
 
 | Milestone | Scope | Gate |
 | --- | --- | --- |
-| **M0 Observation** | F-101…F-105, F-601, F-701/F-702 (transport selector + the three disclosures, `local_web` on), local web view | `verify_m0`: discovers 2 sessions, tails both, classifies states, survives restart, `ss -ltn` shows only 127.0.0.1, all three disclosure strings are served and rendered verbatim, enabling without acknowledgement is refused |
-| **M1 Telegram remote (first)** | F-603, F-703, F-705…F-709, plus the minimum the remote needs to be real: owned PTY launch and command channel (F-202, F-204, F-205), guard detection and notification (F-301, F-302, F-305) with an interrupt-only stop. `internal/transport/telegram` is a client of `ct127/v1` — watch, instruct, notify; **no approvals** (F-708), which stay with the app in M2. | `verify_m1`: empty or malformed allowlist refuses to poll; socket set unchanged and only `api.telegram.org` contacted; captured outbound bodies carry no fake secret; `/whoami` → allowlist → test message reaches `connected` against a fake Bot API; a one-line instruction from the bot reaches an owned PTY session; the 6-repeat fixture and the 3-turn budget fixture are stopped and announced; command rows carry `transport: telegram`; disabling stops polling |
+| **M0 Observation** ✅ **done 2026-12-07 (E3)** | F-101…F-105, F-601, F-701/F-702 (transport selector + the three disclosures, `local_web` on), local web view, three read-only adapters (Claude, Codex, `agy`). | `verify_m0`: **PASS 24/24** — discovers 3 fixture sessions and classifies `working/editing`, `done`, `working/reading`; tails survive a restart (replay keeps pre-restart output, same session ids); listener is loopback and an off-host dial fails; the fixture tree is unchanged under 0444/0555; every frame validates against `schema/ct127-v1.json` and the validator rejects deliberate defects; all three disclosure strings are served and rendered byte-identically; enabling without acknowledgement is refused; a tokenless write is 401; the fixture secret never reaches a frame. |
+| **M1 Telegram remote (first)** | F-603, F-703, F-705…F-712 (the registry and disclosures F-701/F-702 already ship in M0), plus the minimum the remote needs to be real: owned PTY launch and command channel (F-202, F-204, F-205), guard detection and notification (F-301, F-302, F-305) with an interrupt-only stop. `internal/transport/telegram` is a client of `ct127/v1` — watch, instruct, notify; **no approvals** (F-708), which stay with the app in M2. | `verify_m1`: empty or malformed allowlist refuses to poll; socket set unchanged and only `api.telegram.org` contacted; captured outbound bodies carry no fake secret; `/whoami` → allowlist → test message reaches `connected` against a fake Bot API; a one-line instruction from the bot reaches an owned PTY session; the 6-repeat fixture and the 3-turn budget fixture are stopped and announced; command rows carry `transport: telegram`; disabling stops polling |
 | **M1.5 Radio & stop ladder** | F-201 (hook-based radio — today: answering a permission prompt), F-303 (escalation: interrupt → 5 s → pause/kill, transcript tail first), F-304 (guard opt-out). This removes the interrupt-only ceiling M1 carries. | `verify_m1_5`: a radio hook answer unblocks a stubbed agent with the window hidden; escalation reaches pause and then kill with each step logged and its outcome; opt-out recorded as a control action |
 | **M2 Mobile remote** | F-501…F-506, F-704 (`lan_app` guide + acknowledgement), transport selector in the app, push, F-305 | `verify_m2`: demo-mode flows on device; push received; approval replay rejected |
-| **M3 Robot hand** | F-203 + verification harness | `verify_m3`: lands in target field with window partly covered; refuses when hidden |
+| **M3 Robot hand** | F-203 + verification harness. **Fallback only (v0.3.2):** the GUI-only IDE window, after `agy` covers the terminal path. | `verify_m3`: lands in target field with window partly covered; refuses when hidden |
 | **M4 Multi-agent room** | turn-limited rooms, budget handoff | `verify_m4`: two agents complete a task in a room without exceeding the room budget |
 
 ## §10 Evidence grades
@@ -261,18 +277,24 @@ Use these in every status report. A milestone report states the grade of each ac
 | **E2** | Executed once by the author, output captured. |
 | **E3** | Executed from a clean checkout by a scripted gate, output reproducible. |
 
-**Current grade of this PRD as a whole: E0.** Nothing here has been run. The next cheapest evidence is the
-M0 spike (§11).
+**Current grade of this PRD: M0 is E3, everything after M0 is E0/E1.** M0's acceptance lines were executed by
+`scripts/verify_m0.sh` from a clean checkout (`GATE m0 PASS 24/24`, linux/amd64, Go 1.27.4; output in
+`docs/EVIDENCE.md`). The rest of the document has not been run.
 
 Per-section exception: §5.7 and T-7 state Telegram platform behaviour (long polling, the bot cannot start a
 conversation, the intermediary server carries the traffic, the token equals control) at **E1** — read from
 `core.telegram.org` on 2026-12-07. Our own transport design and every acceptance line about it remain **E0**.
 
+`agy` storage is at **E1** as well: `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`
+plus `history.jsonl{workspace,conversationId}` are documented by Google's CLI docs and third-party adapters
+(checked 2026-12-07), and the M0 fixture is written to that shape — a real capture has not been taken yet. The
+fixture README says exactly this, and the adapter degrades to `cwd=""` ("unknown folder") rather than guessing.
+
 ## §11 Open questions and the spike that settles them
 
 | # | Question | Why it matters | How to settle it (cheapest) |
 | --- | --- | --- | --- |
-| Q1 | Does Antigravity expose any hook/IPC for injecting a message, or is robot hand the only path? | Decides whether "radio" is available for the primary GUI app. | **v0.2: partly answered (E1)** — observation is proven (transcript + SQLite sidecar); no input path exists in the reference. Remaining: probe its CLI/IPC on a test conversation. |
+| Q1 | Does Antigravity expose a path for input, or is robot hand the only one? | Decides whether the operator's daily driver can be instructed from the phone. | **Answered for the CLI (v0.3.2, E1):** the official terminal build `agy` is a TUI, so the terminal channel applies — the bridge observes its transcript and instructs/stops an owned PTY. The GUI app still has no input path in any reference; robot hand stays the M3 fallback. Remaining: E2 on the operator's machine with a real `agy` session. |
 | Q2 | Can Claude Code and Codex sessions be tailed without stealing terminal output? | G1 depends on non-destructive observation. | **v0.2: answered (E1)** — the reference tails the log file, not the terminal; M0 re-proves it on Windows (`REFERENCE_ANALYSIS §3.6`). |
 | Q3 | Is there a reliable "turn" signal across agents (message-level vs tool-call-level)? | F-301 needs a count both meaningful and cheap. | **v0.2: answered per agent (E1)** — signal table in `IMPLEMENTATION_PLAN §7.1`; Gemini/Antigravity need the "reply with no tool call ends the turn" rule. |
 | Q4 | Windows accessibility vs macOS AX: does field verification hold under scaling and RDP? | F-203's abort-not-guess promise. | Test on Windows 125%/150% scaling and one macOS external display. |
@@ -310,16 +332,41 @@ Its output is the first real evidence for M0 and the first thing to publish in t
 - **안전 원칙**: 기본 `127.0.0.1` 바인딩, 원격은 사설 터널 경유, 입력 채널은 세션별 명시 허용,
   로봇 손은 대상 창 검증 실패 시 입력하지 않고 중단, 승인은 1회용·만료 시 거절.
   텔레그램 전송로는 **아웃바운드 롱폴링만**(인바운드 포트 없음), **허용목록 없으면 기동 거부**.
-- **현재 상태**: v0.3.1 기획(E0). 레퍼런스 분석(`docs/REFERENCE_ANALYSIS.md`)과 구현 계획(`docs/IMPLEMENTATION_PLAN.md`)을 마쳤고,
-  구현 전이며, 가장 먼저 할 일은 M0 스파이크(Claude 관찰 → 상태 판별 → 루프백 확인)를 돌려 첫 E2 증거를 만드는 것.
+- **현재 상태**: **M0 구현·검증 완료(E3)** — `scripts/verify_m0.sh`가 깨끗한 체크아웃에서 `GATE m0 PASS 24/24`를 출력합니다
+  (Claude·Codex·`agy` 픽스처 관찰, 상태 판별, 재시작 테일 재생, 루프백 전용, 읽기 전용 체크섬, WS 스키마 검증, 고지 3종 원문 일치,
+  미확인 활성화 거절, 시크릿 미유출). 증거 전문은 `docs/EVIDENCE.md`. M1(텔레그램 리모컨)이 다음입니다.
 - **구현 순서(2026-12-07 확정)**: M0 스파이크 → **M1 텔레그램 봇 리모컨(1차 구현 대상)** → M1.5 무전기·정지 사다리
   → M2 폰 앱(승인·푸시) → M3 로봇 손 → M4 방. **폰 앱보다 텔레그램 봇이 먼저**이며, 텔레그램이 쓸 수 있도록
   브릿지가 띄운 세션용 PTY 명령 통로와 가드 알림은 M1에 함께 들어갑니다(승인은 여전히 M2 앱).
-- **다음 단계**: 구현 계획 §3(Go 단일 바이너리)·§9(스킨 분리)·§10(M0 게이트)을 확인하고, 첫 PR 3개(§14)를 올리는 것.
+- **v0.3.2 확정(2026-12-07)**: ① 기본 스킨 **`mini-3d-office`**(각진 로우폴리 3D 디오라마 사무실, `!` 승인 말풍선, 무한루프 땀 연출 — 데이터 팩),
+  ② Antigravity는 **`agy` CLI가 1순위**이고 로봇 손/CDP는 GUI 전용 창을 위한 **보조**,
+  ③ 텔레그램은 **프로젝트별 토픽 + `@AI` 멘션 + 바통터치 요약**의 방 구조,
+  ④ `rm -rf`·`sudo`·`.env`·`~/.ssh/**` 등 **위험 명령은 기본 차단/재확인**(F-405).
+- **다음 단계**: M1 — 브릿지가 직접 띄운 PTY 명령 통로(F-202)와 텔레그램 전송로(F-703/F-705…F-712)를 붙이고 `verify_m1.sh`를 만드는 것.
 
 ---
 
 ## §14 Changelog
+
+### v0.3.2 — 2026-12-07
+
+- **M0 implemented and gated.** Three read-only adapters (Claude, Codex, `agy`), the `ct127/v1` schema, the session
+  registry and bus with replay + persistence, the loopback HTTP/WS door, the embedded `cockpit-lite` page, the
+  transport registry with the three versioned disclosures, and `scripts/verify_m0.sh`. Gate: **24/24, E3**
+  (`docs/EVIDENCE.md`). Status lines in §10 updated from E0 to E3 for M0 only.
+- **Default skin decided (D1):** `mini-3d-office` — angular low-poly 3D diorama in the DS~3DS Pokémon / miniature
+  toy spirit, a data-only pack plus a builtin renderer. New **§5.8**, F-801/F-802. The M0 web page stays
+  `cockpit-lite` as the bootstrap view.
+- **Antigravity is `agy`-first (D2):** the official terminal build is the primary path (terminal channel, owned PTY
+  in M1); the robot hand / CDP drops to a **fallback** for the GUI-only IDE window and stays in M3. §5.2 note,
+  §9 M3 row, Q1 answered for the CLI at E1.
+- **Telegram rooms (D3):** per-project forum topics with a 1:1 mode (F-710), `@claude/@codex/@agy/@gemini` mention
+  routing (F-711), and a baton-pass handoff summary built from `ct127/v1` facts (F-712).
+- **Danger-command default deny (D4):** F-405 — `rm -rf` outside temp, `sudo`, `~/.ssh/**` and credential writes,
+  `.env`/key reads into a tail, `chmod 777`, `curl | sh`, force-push, publish and `DROP` are blocked or reconfirmed
+  by default; the refusal carries a pattern id, never the command text. Design detail: `IMPLEMENTATION_PLAN §7.6`.
+- Evidence: M0 is **E3**; `agy` storage shape and the Telegram room behaviour remain **E1** (documented, not run on
+  the operator's machine), and the fixtures say so in `fixtures/README.md`.
 
 ### v0.3.1 — 2026-12-07
 

@@ -1,0 +1,2 @@
+{"step_type":"USER_INPUT","created_at":"2026-12-06T09:00:00.000Z","content":"summarize the API surface"}
+{"step_type":"PLANNER_RESPONSE","created_at":"2026-12-06T09:00:03.000Z","content":"Reading the routes first.","tool_calls":[{"name":"read_file","args":{"path":"/work/web/src/routes.ts"}}]}

@@ -9,10 +9,18 @@ summary crosses, through Telegram's own servers, with your acknowledgement first
 
 The `127` in the name is `127.0.0.1`: this is a tool built to stay on localhost first.
 
-> **Status: planning (v0.3.1).** This repository holds the product definition and will carry the open-source
-> PC bridge. No runnable code has been published yet. `PRD.md` is the source of truth for scope;
-> `docs/REFERENCE_ANALYSIS.md` records what existing tools actually do (read from their source), and
-> `docs/IMPLEMENTATION_PLAN.md` is the architecture, stack and milestone plan.
+> **Status: M0 implemented (v0.3.2, 2026-12-07).** The bridge now runs: three read-only adapters (Claude Code,
+> Codex, `agy`), the `ct127/v1` frame schema, a loopback HTTP/WebSocket API, the transport registry with its
+> disclosures, and a gate you can run yourself.
+>
+> ```
+> $ scripts/verify_m0.sh
+> GATE m0 PASS 24/24  (discovery=3 tail=3 restart=ok loopback=ok readonly=ok schema=ok disclosure=3 redaction=ok)
+> ```
+>
+> Evidence, environment and limits: [`docs/EVIDENCE.md`](docs/EVIDENCE.md). `PRD.md` is the source of truth for
+> scope; `docs/REFERENCE_ANALYSIS.md` records what existing tools actually do (read from their source);
+> `docs/IMPLEMENTATION_PLAN.md` is the architecture, stack and milestone plan. M1 is the Telegram remote.
 
 ## Documentation
 
@@ -56,6 +64,16 @@ reports failure instead of guessing.
 discovered — one the user started in their own terminal — is **watch-only**, and the UI says so
 (`PRD.md` F-106/F-107). See `docs/REFERENCE_ANALYSIS.md §5`.
 
+**Antigravity: the CLI first.** Your daily driver is `agy`, the official terminal build. It is a TUI, so the
+tower treats it like any other CLI agent — watch its transcript, and (from M1) type into a session the tower
+launched. The GUI-only window keeps the robot hand as a **fallback** in M3, with target verification and
+abort-not-guess. No code path types blind.
+
+**Dangerous commands are refused, not just reported.** `rm -rf` outside a session's temp dir, `sudo`, writes to
+`~/.ssh/**`, reading `.env`/keys into a tail, `chmod 777`, `curl … | sh`, force-push to a default branch, package
+publish and `DROP` are a **default block / reconfirm** list. A block is published with the pattern id, never the
+command text, so the guard cannot leak what it refused.
+
 **3. Guard — turn limits and loop breaks.**
 Agent sessions burn tokens in circles. The bridge enforces a per-session turn budget and per-task token
 budget, detects repeated identical actions (loop signature), and stops the session — or asks you — instead
@@ -74,7 +92,7 @@ You choose how the remote reaches the bridge. Nothing is enabled silently, and t
 | --- | --- | --- | --- |
 | **Local web** — this PC's browser | **on** | Nowhere. Served on `127.0.0.1`; no packet leaves the machine. | "이 PC(127.0.0.1)에서만 접속할 수 있습니다. 외부 네트워크로 데이터가 나가지 않습니다." |
 | **LAN / Tailscale** — the phone app | off until paired | Same Wi-Fi (the host's local IP) or your own private Tailscale/WireGuard tunnel. No port opened to the public internet. | "같은 와이파이(로컬 IP) 또는 개인 Tailscale 터널 안에서만 연결됩니다. 공용 인터넷에 포트를 열지 않습니다." |
-| **Telegram bot** — optional | off | Through **Telegram's own servers** (`api.telegram.org`), outbound long-poll only. Summaries and masking, never full code or logs. | "알림과 명령이 Telegram 공식 서버를 거쳐 전달됩니다. 민감한 코드·로그 본문은 요약/마스킹하며, 설정 시 본인 Telegram User ID 허용 목록(allowlist)을 필수로 등록해야 합니다." |
+| **Telegram bot** — optional | off | Through **Telegram's own servers** (`api.telegram.org`), outbound long-poll only. Summaries and masking, never full code or logs. Rooms: one topic per project, `@claude`/`@codex`/`@agy`/`@gemini` mentions, baton-pass summary. | "알림과 명령이 Telegram 공식 서버를 거쳐 전달됩니다. 민감한 코드·로그 본문은 요약/마스킹하며, 설정 시 본인 Telegram User ID 허용 목록(allowlist)을 필수로 등록해야 합니다." |
 
 Every transport follows the same three steps — **disclosure → numbered guide → explicit confirmation** — and the
 confirmation is recorded. If a later version changes the wording, it asks again.
@@ -146,12 +164,24 @@ work the bot needs (launching sessions itself, turn/loop stop) ships with it.
 
 | Milestone | Scope |
 | --- | --- |
-| **M0 — Observation** | Session discovery + log tail for CLI agents; local web view; read-only API; transport selector with the three disclosures. |
+| **M0 — Observation** ✅ | Session discovery + log tail for Claude, Codex and `agy`; local web view; read-only API; transport registry with the three disclosures. Gate: 24/24. |
 | **M1 — Telegram remote (first)** | The bot as a working remote: disclosure + guide, allowlist fail-closed, notifications, watch, instruct owned sessions, turn/loop stop. Approvals stay in the app. |
 | **M1.5 — Radio & stop ladder** | Hook-based input (permission answers), escalation interrupt → pause → kill, guard opt-out. |
 | **M2 — Mobile remote** | Flutter app: session list, live output, command box, push approval, biometric lock, demo mode. |
-| **M3 — Robot hand** | Verified GUI automation for hook-less apps, with dry-run preview and failure reporting. |
+| **M3 — Robot hand (fallback)** | Verified GUI automation for the Antigravity IDE window, with dry-run preview and failure reporting. |
 | **M4 — Multi-agent room** | Turn-limited, budget-limited rooms where several agents hand work to each other without runaway loops. |
+
+## Skins: the skin is not the instrument panel
+
+The bridge serves `ct127/v1` and never knows a skin exists. A skin decides how it looks — tokens, layout, assets —
+and nothing else. The default skin is **`mini-3d-office`**: an angular low-poly 3D diorama office in the
+DS~3DS-era Pokémon / miniature-toy spirit, with a desk per session, a `!` speech bubble when an approval is
+waiting, and a looping sweat animation when a session is quiet for too long. It is a data-only pack plus one
+builtin renderer.
+
+`web/` in this repo is **cockpit-lite**, the plain bootstrap page M0 uses to prove the seam. The real skin lands in
+`app/lib/skins/**` and is allowed to touch nothing under `internal/` or `cmd/` — that single diff rule is the test
+that the separation is real.
 
 ## Prior art and license
 
@@ -168,14 +198,14 @@ Released under the [MIT License](LICENSE).
 폰에서 **지켜보고 지시하는** 로컬 브리지 + 모바일 리모컨입니다.
 
 - **보기**: 로컬 세션·로그·상태(작업 중 / 입력 대기 / 완료 / 멈춤)를 읽기 전용으로 확인
-- **말 걸기**: ① 터미널 stdin(가장 확실 — 단, 브릿지가 띄운 세션만) ② 무전기(에이전트 훅 — 지금은 승인 응답이 확실한 용도) ③ GUI만 있는 앱은 로봇 손(화면 UI 자동 입력, 대상 확인 실패 시 중단)
-- **리모컨 연결 선택**: ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 폰 앱(공용 포트 안 엶) ③ **선택형 텔레그램 봇**(Telegram 공식 서버 경유·요약/마스킹·User ID 허용목록 필수). 켜기 전에 **고지 → 가이드 → 명시적 확인**, 승인은 앱에서만. **1차 구현은 텔레그램 봇(M1), 폰 앱은 그 다음(M2)**
+- **말 걸기**: ① 터미널 stdin(가장 확실 — 단, 브릿지가 띄운 세션만) ② 무전기(에이전트 훅 — 지금은 승인 응답이 확실한 용도) ③ GUI만 있는 앱은 로봇 손(보조, 대상 확인 실패 시 중단). **Antigravity는 `agy` CLI가 1순위**라 ①로 지시합니다
+- **리모컨 연결 선택**: ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 폰 앱(공용 포트 안 엶) ③ **선택형 텔레그램 봇**(Telegram 공식 서버 경유·요약/마스킹·User ID 허용목록 필수). 켜기 전에 **고지 → 가이드 → 명시적 확인**, 승인은 앱에서만. **1차 구현은 텔레그램 봇(M1), 폰 앱은 그 다음(M2)**. 텔레그램은 **프로젝트별 토픽 + `@AI` 멘션 + 바통터치 요약**의 방 구조
 - **말리지 않게**: 턴·토큰 예산과 무한루프 감지로 자동 중단
 - **승인**: 권한 요청·예산 초과를 푸시로 받아 생체인증으로 승인
 - **안전**: 기본 `127.0.0.1` 바인딩, 원격은 본인이 만든 사설 터널(Tailscale 등) 경유, 텔레메트리 없음
-- **스킨**: 화면(스킨)과 계기판(이벤트)을 분리해 벽지만 갈아끼우는 구조
+- **스킨**: 화면(스킨)과 계기판(이벤트)을 분리해 벽지만 갈아끼우는 구조. 기본 스킨은 **`mini-3d-office`**(각진 로우폴리 3D 디오라마 사무실, `!` 승인 말풍선, 무한루프 땀 연출)
 - **라이선스**: MIT
 
-현재는 **v0.3 기획 단계**이며, 실행 코드는 아직 없습니다. 범위는 [PRD.md](PRD.md),
+현재는 **M0 구현·검증 완료(v0.3.2, E3)** 이며 `scripts/verify_m0.sh`가 `GATE m0 PASS 24/24`를 출력합니다. 범위는 [PRD.md](PRD.md),
 레퍼런스 실사는 [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md),
 구현 계획은 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)를 보세요.
