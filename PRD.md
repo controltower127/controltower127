@@ -4,7 +4,7 @@
 | --- | --- |
 | **Product** | ControlTower127 |
 | **Repo** | `controltower127/controltower127` |
-| **Version** | v0.1 — planning baseline, 2026-12-06 |
+| **Version** | v0.2 — planning baseline, 2026-12-06 (reference analysis + implementation plan added; see §14) |
 | **Owner** | `susudragon` (controltower127 org) |
 | **License** | MIT |
 | **Status** | Draft. No implementation yet. Every claim about feasibility below carries an evidence grade; unproven items are marked as assumptions, not facts. |
@@ -77,6 +77,8 @@ IDs are stable; reference them in commits and issues.
 | F-103 | Classify session state: `starting`, `working`, `waiting_for_input`, `waiting_for_approval`, `done`, `stalled`, `stopped`. | State transitions are logged with timestamps and shown in the UI; at least the 5 observable states are exercised in tests. |
 | F-104 | Persist a bounded history (configurable, default last 5 MB per session) so a reconnect does not lose the session view. | Killing and reopening the phone app shows prior output up to the retained bound. |
 | F-105 | Never modify agent repositories or session files while observing. | Observation-only mode runs with the workspace mounted read-only in the test harness. |
+| F-106 | State honestly what each agent supports (observe / instruct / approve / stop) and why. | The session list disables an unavailable action and shows its reason; the capability table is served in the `hello` frame, never inferred by the UI. |
+| F-107 | A session the bridge did not launch must never be presented as stoppable or instructable. | Sending a command to an observed session returns `target_not_verified`; a guard stop on it emits `cannot_stop` with a reason. |
 
 ### 5.2 Instruction channels
 
@@ -132,7 +134,7 @@ IDs are stable; reference them in commits and issues.
 | N-101 | Idle CPU < 1% and RSS < 150 MB with 4 sessions observed. |
 | N-102 | Phone → bridge action latency < 300 ms on the same LAN, p95. |
 | N-103 | Bridge survives an agent crash, a session file rotation, and a phone disconnect without restarting. |
-| N-104 | Single static binary per platform (Windows x64 first, then macOS arm64, Linux x64) with no runtime dependency beyond the agent CLIs themselves. |
+| N-104 | Single static binary per platform (Windows x64 first, then macOS arm64, Linux x64) with no runtime dependency beyond the agent CLIs themselves. (Stack choice and its reasons: `docs/IMPLEMENTATION_PLAN.md §3`.) |
 | N-105 | Logs are local, rotated, and never contain full command output of secrets-bearing files by default (redaction list). |
 
 ## §7 Security and privacy
@@ -186,9 +188,9 @@ M0 spike (§11).
 
 | # | Question | Why it matters | How to settle it (cheapest) |
 | --- | --- | --- | --- |
-| Q1 | Does Antigravity expose any hook/IPC for injecting a message, or is robot hand the only path? | Decides whether "radio" is available for the primary GUI app. | Inspect its extension/IPC surface and try a hook on a test session; grade the result E1/E2. |
-| Q2 | Can Claude Code and Codex sessions be tailed without stealing terminal output? | G1 depends on non-destructive observation. | Run each CLI under a PTY copy and confirm both the terminal and the bridge see the output. |
-| Q3 | Is there a reliable "turn" signal across agents (message-level vs tool-call-level)? | F-301 needs a count both meaningful and cheap. | Instrument one agent and count both; compare against the agent's own usage number. |
+| Q1 | Does Antigravity expose any hook/IPC for injecting a message, or is robot hand the only path? | Decides whether "radio" is available for the primary GUI app. | **v0.2: partly answered (E1)** — observation is proven (transcript + SQLite sidecar); no input path exists in the reference. Remaining: probe its CLI/IPC on a test conversation. |
+| Q2 | Can Claude Code and Codex sessions be tailed without stealing terminal output? | G1 depends on non-destructive observation. | **v0.2: answered (E1)** — the reference tails the log file, not the terminal; M0 re-proves it on Windows (`REFERENCE_ANALYSIS §3.6`). |
+| Q3 | Is there a reliable "turn" signal across agents (message-level vs tool-call-level)? | F-301 needs a count both meaningful and cheap. | **v0.2: answered per agent (E1)** — signal table in `IMPLEMENTATION_PLAN §7.1`; Gemini/Antigravity need the "reply with no tool call ends the turn" rule. |
 | Q4 | Windows accessibility vs macOS AX: does field verification hold under scaling and RDP? | F-203's abort-not-guess promise. | Test on Windows 125%/150% scaling and one macOS external display. |
 | Q5 | Push without a cloud: local-network push (e.g. UnifiedPush/APNs via a thin relay) — which is acceptable under "no account" goal? | F-305/F-503 conflict with §3 non-goals. | Pick the least-cloud design that still notifies when the phone is off-LAN; record the trade-off. |
 
@@ -213,6 +215,23 @@ Its output is the first real evidence for M0 and the first thing to publish in t
 - **구조**: PC 브리지(이 레포, MIT, 오픈소스) + Flutter 모바일 앱(별도, 스토어 배포).
 - **안전 원칙**: 기본 `127.0.0.1` 바인딩, 원격은 사설 터널 경유, 입력 채널은 세션별 명시 허용,
   로봇 손은 대상 창 검증 실패 시 입력하지 않고 중단, 승인은 1회용·만료 시 거절.
-- **현재 상태**: v0.1 기획(E0). 구현 전이며, 가장 먼저 할 일은 §11 스파이크(관찰→주입→턴 카운트→
-  루프백 확인)를 돌려 M0 증거를 만드는 것.
-- **다음 단계**: §11의 Q1~Q5 정리, M0 게이트 스크립트, Windows 우선 단일 바이너리 배포.
+- **현재 상태**: v0.2 기획(E0). 레퍼런스 분석(`docs/REFERENCE_ANALYSIS.md`)과 구현 계획(`docs/IMPLEMENTATION_PLAN.md`)을 마쳤고,
+  구현 전이며, 가장 먼저 할 일은 M0 스파이크(Claude 관찰 → 상태 판별 → 루프백 확인)를 돌려 첫 E2 증거를 만드는 것.
+- **다음 단계**: 구현 계획 §3(Go 단일 바이너리)·§9(스킨 분리)·§10(M0 게이트)을 확인하고, 첫 PR 3개(§14)를 올리는 것.
+
+---
+
+## §14 Changelog
+
+### v0.2 — 2026-12-06
+
+- Added `docs/REFERENCE_ANALYSIS.md` (E1, code-read) and `docs/IMPLEMENTATION_PLAN.md` (E0 design),
+  with a Korean summary in each.
+- Added F-106 (capability honesty) and F-107 (ownership limit on instruct/stop) — both follow directly
+  from the reference's `isExternal` design (`REFERENCE_ANALYSIS §5.2`).
+- §11 Q1–Q3 marked answered at E1 with the source; Q6–Q8 added in the implementation plan (§13 there).
+- N-104 annotated with the stack decision (Go single binary); no requirement changed.
+
+### v0.1 — 2026-12-06
+
+- Initial README + PRD published (`d628539`).
