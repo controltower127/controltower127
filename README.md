@@ -3,12 +3,13 @@
 **Remote command & monitoring bridge for local AI coding agents (Claude Code, Codex, Antigravity, Gemini CLI)**
 
 ControlTower127 turns the AI coding agents running on your own machine into something you can watch and
-direct from your phone. It is a small local bridge on your PC plus a mobile remote — nothing leaves your
-network unless you open a tunnel yourself.
+direct from your phone. It is a small local bridge on your PC plus a mobile remote. Nothing leaves your
+network unless you open a tunnel yourself — or switch on the optional Telegram bot, and then only a redacted
+summary crosses, through Telegram's own servers, with your acknowledgement first.
 
 The `127` in the name is `127.0.0.1`: this is a tool built to stay on localhost first.
 
-> **Status: planning (v0.2).** This repository holds the product definition and will carry the open-source
+> **Status: planning (v0.3).** This repository holds the product definition and will carry the open-source
 > PC bridge. No runnable code has been published yet. `PRD.md` is the source of truth for scope;
 > `docs/REFERENCE_ANALYSIS.md` records what existing tools actually do (read from their source), and
 > `docs/IMPLEMENTATION_PLAN.md` is the architecture, stack and milestone plan.
@@ -65,6 +66,24 @@ When an agent asks for permission or a budget threshold is hit, the mobile remot
 you approve or deny from the lock screen: biometric (Face ID / fingerprint) confirmation, no plaintext token
 sitting in a notification.
 
+## Three ways to connect — and what each one tells you first
+
+You choose how the remote reaches the bridge. Nothing is enabled silently, and the choice is reversible.
+
+| Transport | Default | Where your data goes | What is on screen before you can turn it on |
+| --- | --- | --- | --- |
+| **Local web** — this PC's browser | **on** | Nowhere. Served on `127.0.0.1`; no packet leaves the machine. | "이 PC(127.0.0.1)에서만 접속할 수 있습니다. 외부 네트워크로 데이터가 나가지 않습니다." |
+| **LAN / Tailscale** — the phone app | off until paired | Same Wi-Fi (the host's local IP) or your own private Tailscale/WireGuard tunnel. No port opened to the public internet. | "같은 와이파이(로컬 IP) 또는 개인 Tailscale 터널 안에서만 연결됩니다. 공용 인터넷에 포트를 열지 않습니다." |
+| **Telegram bot** — optional | off | Through **Telegram's own servers** (`api.telegram.org`), outbound long-poll only. Summaries and masking, never full code or logs. | "알림과 명령이 Telegram 공식 서버를 거쳐 전달됩니다. 민감한 코드·로그 본문은 요약/마스킹하며, 설정 시 본인 Telegram User ID 허용 목록(allowlist)을 필수로 등록해야 합니다." |
+
+Every transport follows the same three steps — **disclosure → numbered guide → explicit confirmation** — and the
+confirmation is recorded. If a later version changes the wording, it asks again.
+
+What the Telegram bot deliberately does **not** do: it does not approve anything. Approvals need a biometric on a
+paired device (Face ID / fingerprint), so the bot announces the exact command and links you back to the app
+(`PRD.md` F-708). It also refuses to start without a numeric User ID allowlist, and it opens no inbound port — the
+bridge only calls out to Telegram.
+
 ## Architecture
 
 ```
@@ -75,7 +94,10 @@ sitting in a notification.
 │         ▼                          ▼                          ▼               │
 │  ┌──────────────────────── ControlTower127 bridge (this repo) ─────────────┐  │
 │  │  session reader · command router · turn/loop guard · approval gate      │  │
-│  │  transport: HTTP + WebSocket on 127.0.0.1 only (token required)         │  │
+│  │  transports — one schema (`ct127/v1`), three doors:                     │  │
+│  │    local_web  127.0.0.1 + token          (on by default)                │  │
+│  │    lan_app    LAN / Tailscale + token    (after pairing)                │  │
+│  │    telegram   outbound long-poll only    (optional, off)                │  │
 │  └─────────────────────────────────────────────────────────────────────────┘  │
 └───────────────────────────────────┬───────────────────────────────────────────┘
                                     │  same LAN, or your own tunnel (e.g. Tailscale)
@@ -86,6 +108,9 @@ sitting in a notification.
                     │  push approval · Face ID lock │
                     │  demo mode                    │
                     └───────────────────────────────┘
+
+   optional third door:  PC bridge ──outbound HTTPS long-poll──▶ api.telegram.org ──▶ Telegram app
+                         (notifications and instructions; no approvals, no inbound port)
 ```
 
 - **PC bridge — open source (this repository).** Runs where the agents run. Anyone can read the code and run
@@ -96,11 +121,17 @@ sitting in a notification.
 The split is deliberate: the part that touches your machine is auditable, and the part that needs store
 distribution is a thin client over a documented local API.
 
-## Security posture (v0.1)
+## Security posture (v0.3)
 
 - Binds to `127.0.0.1` by default. Nothing is reachable from the network unless you explicitly change it.
 - Remote access is meant to go through a private tunnel you control (Tailscale, WireGuard, SSH port-forward),
   never a public port forward.
+- **Three transports, each off until you turn it on and acknowledge its disclosure.** `local_web` stays on as the
+  recovery path; `lan_app` and `telegram` are off by default.
+- **Telegram, if you enable it:** outbound long-poll only (no inbound port, no webhook), a mandatory numeric User
+  ID allowlist that fails closed, the bot token in an owner-only file outside `config.toml`, summaries and masking
+  before anything is sent, and no approval decisions in the chat. Revoking it is @BotFather `/revoke` plus deleting
+  the token file.
 - Token-based pairing between bridge and phone; the token can be revoked from the bridge.
 - No telemetry, no analytics, no outbound calls except the ones you configure.
 - Read-only by default: observation and approval work without granting any input capability. Radio, terminal
@@ -112,8 +143,9 @@ distribution is a thin client over a documented local API.
 
 | Milestone | Scope |
 | --- | --- |
-| **M0 — Observation** | Session discovery + log tail for CLI agents; local web view; read-only API. |
+| **M0 — Observation** | Session discovery + log tail for CLI agents; local web view; read-only API; transport selector with the three disclosures. |
 | **M1 — Radio & terminal** | Hook-based command injection for at least one agent; PTY driver; turn budget and loop break. |
+| **M1.5 — Telegram transport (optional)** | Telegram bot as a third transport: notify, watch, instruct owned sessions; allowlist fail-closed; no approvals. |
 | **M2 — Mobile remote** | Flutter app: session list, live output, command box, push approval, biometric lock, demo mode. |
 | **M3 — Robot hand** | Verified GUI automation for hook-less apps, with dry-run preview and failure reporting. |
 | **M4 — Multi-agent room** | Turn-limited, budget-limited rooms where several agents hand work to each other without runaway loops. |
@@ -134,12 +166,13 @@ Released under the [MIT License](LICENSE).
 
 - **보기**: 로컬 세션·로그·상태(작업 중 / 입력 대기 / 완료 / 멈춤)를 읽기 전용으로 확인
 - **말 걸기**: ① 터미널 stdin(가장 확실 — 단, 브릿지가 띄운 세션만) ② 무전기(에이전트 훅 — 지금은 승인 응답이 확실한 용도) ③ GUI만 있는 앱은 로봇 손(화면 UI 자동 입력, 대상 확인 실패 시 중단)
+- **리모컨 연결 선택**: ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 폰 앱(공용 포트 안 엶) ③ **선택형 텔레그램 봇**(Telegram 공식 서버 경유·요약/마스킹·User ID 허용목록 필수). 켜기 전에 **고지 → 가이드 → 명시적 확인**, 승인은 앱에서만
 - **말리지 않게**: 턴·토큰 예산과 무한루프 감지로 자동 중단
 - **승인**: 권한 요청·예산 초과를 푸시로 받아 생체인증으로 승인
 - **안전**: 기본 `127.0.0.1` 바인딩, 원격은 본인이 만든 사설 터널(Tailscale 등) 경유, 텔레메트리 없음
 - **스킨**: 화면(스킨)과 계기판(이벤트)을 분리해 벽지만 갈아끼우는 구조
 - **라이선스**: MIT
 
-현재는 **v0.2 기획 단계**이며, 실행 코드는 아직 없습니다. 범위는 [PRD.md](PRD.md),
+현재는 **v0.3 기획 단계**이며, 실행 코드는 아직 없습니다. 범위는 [PRD.md](PRD.md),
 레퍼런스 실사는 [docs/REFERENCE_ANALYSIS.md](docs/REFERENCE_ANALYSIS.md),
 구현 계획은 [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)를 보세요.

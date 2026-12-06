@@ -1,7 +1,8 @@
-# Implementation Plan — ControlTower127 v0.2
+# Implementation Plan — ControlTower127 v0.3
 
 | | |
 | --- | --- |
+| **Version** | v0.3 — 2026-12-07 (adds the optional Telegram transport to the architecture, guards, budget and gates) |
 | **Status** | Planning baseline. No implementation yet. Every claim carries an evidence grade (§2.3); nothing here is E2+ until a gate runs. |
 | **Companion** | `docs/REFERENCE_ANALYSIS.md` (what the references do, verified by reading their code) and `PRD.md` (requirements IDs F-101…F-602). |
 | **Scope of this document** | Architecture, technology choice, module contracts, guard and security design, skin system, milestones and gates, test strategy, code budget, first PRs. |
@@ -10,6 +11,8 @@
 > 우리 집 PC 마당에 **작은 관제탑**을 세웁니다. AI 일꾼들(Claude Code, Codex, Antigravity…)은 각자 **일기장**에 무슨 일을 했는지 적어 두는데, 관제탑은 그 일기장을 **읽기만** 해서 "지금 누가 뭘 하는지"를 압니다.
 > 폰에서는 그 관제탑을 보면서 **무전기**로 말을 걸 수 있어요. 단, **관제탑이 직접 부른 일꾼에게만** 무전이 됩니다(남이 부른 일꾼은 창밖으로 구경만). 말이 안 통하는 앱(Antigravity)은 나중에 **로봇 손**으로 화면을 콕콕 찍는 방법을 쓰되, "진짜 그 창이 맞는지" 확인되면 손을 움직이고 아니면 **손을 대지 않고 멈춥니다**.
 > 같은 일을 6번 반복하거나 돈(토큰)을 너무 많이 쓰면 **자동으로 전원을 내리는 안전장치**가 있고, 관제탑 **벽지(스킨)**는 계기판을 뜯지 않고 갈아끼울 수 있게 만듭니다.
+>
+> 폰에서 관제탑에 닿는 길은 **세 갈래**입니다 — ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 앱 ③ **선택형 텔레그램 봇**(Telegram 서버를 거침). 어느 길이든 켜기 전에 "이 길은 데이터가 어디로 가는지" 한 문장으로 보여 주고, 확인을 받은 뒤에야 열립니다.
 
 ---
 
@@ -18,24 +21,32 @@
 Three boxes, one wire:
 
 ```
- Agents (user's PC)        Bridge (user's PC, this repo)          Phone / PC viewer
- ─────────────────         ─────────────────────────────          ─────────────────
+ Agents (user's PC)        Bridge (user's PC, this repo)          Remotes (all ct127/v1)
+ ─────────────────         ─────────────────────────────          ──────────────────────
  Claude Code ─┐            ┌──────────────────────────┐
  Codex        ├─ logs ───▶ │  adapters  (read-only)   │
- Gemini CLI   │            │        │                 │           ┌───────────────┐
- Antigravity  │            │   session registry       │  WS/HTTPS │ Flutter app   │
- Grok Build ──┘            │   ├ bus (ring + seq)     │ ────────▶ │  Skin host    │
-                           │   ├ guard (turns/tokens) │           │  ├ cockpit    │
- owned PTY ── stdin/stdout │   ├ approve (single-use) │           │  ├ cards      │
-      ▲                    │   └ command router       │           │  ├ pixel      │
-      └────────────────────┤  httpapi (127.0.0.1)     │           │  └ terminal   │
-                           └──────────────────────────┘           └───────────────┘
-                                     ▲ embedded PC skin ("cockpit-lite", go:embed)
+ Gemini CLI   │            │        │                 │          ┌──────────────────────┐
+ Antigravity  │            │   session registry       │          │ local_web (embedded) │
+ Grok Build ──┘            │   ├ bus (ring + seq)     │  frames  │ lan_app   (app)      │
+                           │   ├ guard (turns/tokens) │ ───────▶ │ telegram  (optional) │
+ owned PTY ── stdin/stdout │   ├ approve (single-use) │          └──────────────────────┘
+      ▲                    │   └ command router ◀─────┼─────────── commands · approval answers
+      └────────────────────┤  httpapi (127.0.0.1)     │
+                           └──────────────────────────┘
 ```
 
 Non-goals stay as in `PRD.md §3`: no hosted service, no accounts, no screen streaming, no agent framework, no multi-user.
 
 **The one structural promise:** the bridge speaks a **product-neutral event schema** (`ct127/v1`, §5). Skins consume it and nothing else. Adding, replacing, or deleting a skin never touches the bridge.
+
+The same promise governs remotes. A **transport** is a client of `ct127/v1` — the local web page, the paired
+Flutter app, and the optional Telegram bot are three doors onto the same bus, not three implementations of the
+product. Adding Telegram touches `internal/transport/telegram` and the disclosure catalog; it does not touch an
+adapter, the guard, the approval gate, or the schema (§8.1).
+
+**Two axes that must not be confused.** PRD §5.2's *channel* (radio / terminal / robot hand) is how an instruction
+enters an agent. A *transport* is how the operator reached the bridge. Every command carries both, and the code
+names them `transport` and `channel` respectively — no variable called `channel` may ever mean a transport.
 
 ---
 
@@ -48,7 +59,7 @@ Non-goals stay as in `PRD.md §3`: no hosted service, no accounts, no screen str
 | P1 | **속도 100배 (speed)** | Budgets, not slogans: cold start ≤ 150 ms; event → phone ≤ 100 ms p95 on LAN; 4 observed sessions ≤ 0.5 % CPU; idle RSS ≤ 40 MB; 90 % of sessions discovered ≤ 1 s after start. | `bench/` scripts print a table; any PR touching adapters/bus must paste the table in the description. |
 | P2 | **코드 절반 삭제 (halve the code)** | A hard LOC budget (§12) and a dependency cap (≤ 7 direct). One binary does server, hook shim, and CLI. "No feature without deleting something." | `scripts/loc_budget.sh` fails CI when a module exceeds its budget. |
 | P3 | **버그 속성 테스트화 (property tests)** | Every parser and state machine has properties (§11) run against generated and real-fixture inputs, including malformed ones. | `go test -run Property ./...` in the gate; shrinking enabled (`pgregory.net/rapid`). |
-| P4 | **불변조건 증명 / 반례 탐색** | Six invariants (§7.4) each have a test that actively tries to break them; a violated invariant is a P0 defect, not a warning. | `scripts/verify_invariants.sh`; a failing property prints the shrunk counterexample into the gate report. |
+| P4 | **불변조건 증명 / 반례 탐색** | Ten invariants (§7.5) each have a test that actively tries to break them; a violated invariant is a P0 defect, not a warning. | `scripts/verify_invariants.sh`; a failing property prints the shrunk counterexample into the gate report. |
 
 ### 2.2 Gates
 
@@ -120,6 +131,12 @@ internal/command/              # channel router: pty | approval | robot(disabled
 internal/guard/                # turn & token budget, loop signature, stop ladder
 internal/approve/              # pending approvals, single-use tokens, expiry
 internal/httpapi/              # REST + /ws + auth + pairing + audit
+internal/transport/            # remotes: three doors, one schema
+  transport.go                 #   Transport contract, registry, state machine
+  disclosure/                  #   canonical disclosure strings + guides (versioned, embedded)
+  localweb/                    #   embedded cockpit-lite over 127.0.0.1
+  wsapp/                       #   paired-app WS (token, pairing, replay)
+  telegram/                    #   OPTIONAL: outbound long-poll, allowlist, summary renderer
 internal/pty/                  # spawn, mirror, replay, ownership record
 internal/hookinstall/          # guarded edit of ~/.claude/settings.json (+ backup)
 web/                           # cockpit-lite skin (embedded)
@@ -141,7 +158,7 @@ Bridge → client (WS text frames, one JSON object per frame):
 
 | `type` | Payload (abridged) |
 | --- | --- |
-| `hello` | `{bridge:"0.2.0", schema:1, agents:[…capabilities…], device:{name}, demo:false}` |
+| `hello` | `{bridge:"0.3.0", schema:1, agents:[…capabilities…], transports:[{id, state, capabilities, disclosure_version}], device:{name}, demo:false}` |
 | `session.upsert` | full session record (new or changed identity) |
 | `session.state` | `{state, detail, since}` |
 | `session.output` | `{chunk, eof}` — bounded tail, redacted |
@@ -152,11 +169,14 @@ Bridge → client (WS text frames, one JSON object per frame):
 | `usage` | `{tokens_in, tokens_out, cache_read, source:"measured"|"estimated"}` |
 | `error` | `{code, message}` |
 
-Client → bridge: `subscribe{since_seq}`, `command.send{sid, channel, text, client_msg_id}`, `approval.answer{id, decision, proof}`, `guard.set{sid, turns_max, tokens_max}`, `ping`.
+Client → bridge: `subscribe{since_seq}`, `command.send{sid, channel, text, client_msg_id}`, `approval.answer{id, decision, proof}`, `guard.set{sid, turns_max, tokens_max}`, `transport.enable{id, ack_version}`, `transport.disable{id}`, `ping`.
 
 Rules:
 
 - **`state` vocabulary** is the PRD's, not the renderer's: `starting | working | waiting_input | waiting_approval | done | stalled | stopped | unknown`.
+- **`hello.transports` is the whole truth about remotes.** A transport absent from that list is never offered; its
+  `state` (`off | on | needs_ack | blocked | error`) and `capabilities` come from the bridge, and `enable`
+  requires the `disclosure_version` the UI just displayed (§8.1).
 - `done` requires an adapter **completion signal** (Claude `Stop`, Codex `task_complete`, Gemini model reply with no tool calls, Antigravity `PLANNER_RESPONSE` with content and no tools, Grok `turn_completed`). No signal → `waiting_input` or `unknown`, never `done`.
 - `stalled` is a **question**: `working` + no event for `adapter.StallAfter` (default 10 min) → `stalled`, and the UI words it as "quiet for 10 min", not "failed".
 - Every frame carries `seq`; a reconnecting client sends `since_seq` and gets a replay from the ring buffer, or `resync` with a fresh snapshot.
@@ -238,10 +258,14 @@ Token accounting exists only for Claude. For the others the budget is **turns + 
 | I4 | An approval expires to **deny**, never allow. | freeze the clock past `expires_at`, then answer allow → `expired` |
 | I5 | Budget counters are monotonic; the guard stops a session at most once per budget. | feed duplicate turn events + out-of-order seq; assert single stop |
 | I6 | Observation never opens a watched file for writing. | run M0 against a read-only mount / `chmod -w` tree; assert success |
+| I7 | A transport in `off`, `needs_ack`, `blocked` or `error` sends nothing and accepts nothing. | enable Telegram by editing `config.toml` only (no acknowledgement); assert zero `getUpdates` calls and `state == needs_ack` |
+| I8 | The Telegram transport opens no listening socket and talks to `api.telegram.org` only. | enumerate sockets before/after; mock server records only `getUpdates`/`sendMessage`/`deleteWebhook`; resolve every outbound host against a fixture and assert the set is exactly `{api.telegram.org}` |
+| I9 | An empty, malformed or missing `allowed_user_ids` means no polling at all (fail-closed). | start with `allowed_user_ids = []` and with `["abc"]`; assert `blocked` and zero requests in both cases |
+| I10 | No byte of a registered secret reaches a non-loopback transport, its logs, or its command echoes. | a property test (P3) injects generated secrets into session output, sends the frame through every transport, and asserts none of the secret bytes appear in the outbound bodies or the audit log |
 
 ---
 
-## 8. Security design
+## 8. Security design (and the transport layer it has to protect)
 
 | Concern | Decision | Basis |
 | --- | --- | --- |
@@ -249,12 +273,84 @@ Token accounting exists only for Claude. For the others the budget is **turns + 
 | Pairing | per-device token, 256-bit, stored hashed (`scrypt`) on the bridge, in Keychain/Keystore on the phone; revoke from either side | F-506 |
 | Privilege | one predicate, unit-tested: token + (loopback OR PIN unlock); tokenless = watch only, redacted | `REFERENCE_ANALYSIS §6` |
 | Remote | **only** through the user's own tunnel (Tailscale/WireGuard/Cloudflare Tunnel); the bridge never opens a port | G5 |
-| Transport | HTTPS/WSS required for any non-loopback host; refuse plain HTTP off-host | reference's stated accepted risk, refused here |
+| TLS on the wire | HTTPS/WSS required for any non-loopback host; refuse plain HTTP off-host | reference's stated accepted risk, refused here |
 | Approval | exact command text, single-use, 10 min expiry, deny-by-default, biometric on device, destructive patterns always ask | F-401…F-404 |
 | Redaction | output tail passes a redaction list (tokens, `*_KEY=`, cookies, private-key blocks) before it leaves the process; hashes only for args | N-105, T-6 |
 | Prompt injection | agent output is **data**: rendered as text, never parsed for instructions; only a paired device can submit commands | T-5 |
 | Audit | `events/audit.jsonl`: control actions only (what/when/from where), never payloads | reference model |
 | Hook install | both-ends identity rule, refuse-over-repair, one-time backup, `doctor` shows a diff before writing | R4 |
+
+### 8.1 Transports: three doors, one seam
+
+```
+                    ┌────────────── bus (ct127/v1) ──────────────┐
+   frames  ───────▶ │  fan-out → redaction gate → subscriber      │
+                    └───────┬──────────────┬──────────────┬──────┘
+                            │              │              │
+                      local_web          lan_app          telegram
+                     (embedded)      (paired app)    (optional)
+                            │              │              │
+                            ▼              ▼              ▼
+                     127.0.0.1 web    LAN / tailnet   api.telegram.org
+                            │              │              │
+                     commands ─────▶ command router ◀──── commands
+                     approve  ─────▶ approval gate          (never approve)
+```
+
+| Transport | Runs as | Bytes leave the host? | Auth | May do |
+| --- | --- | --- | --- | --- |
+| `local_web` (pkg `transport/localweb`) | in-process, `go:embed` assets | **no** | token + loopback | watch · instruct · approve |
+| `lan_app` (pkg `transport/wsapp`) | in-process | only inside the LAN / tailnet | per-device token (scrypt hash on the bridge) | watch · instruct · approve (biometric on device) |
+| `telegram` (pkg `transport/telegram`) | in-process goroutine | **yes**, to `api.telegram.org` | bot token + numeric allowlist | watch · instruct · notify — **no approve** |
+
+```go
+type Transport interface {
+    ID() string                                  // "local_web" | "lan_app" | "telegram"
+    State() TransportState                       // off | on | needs_ack | blocked | error
+    Disclosure() Disclosure                      // canonical text + disclosure_version
+    Guide() []GuideStep                          // numbered, versioned
+    Enable(ack Acknowledgement) error            // ack must match the current version
+    Disable(ctx context.Context) error
+    Capabilities() Capability                    // intersected with the transport's ceiling
+}
+```
+
+Rules:
+
+1. **Enable is the only door.** A transport counts as enabled only when the config flag *and* an acknowledgement
+   for the current `disclosure_version` both exist. `ct127 setup <transport>` writes both; hand-editing
+   `config.toml` leaves `needs_ack` and the transport stays silent (I7). This is deliberate: the acknowledgement
+   is a promise, and a text file can't make one.
+2. **Capabilities are ceilings, not defaults.** The interface above lets a transport ask for a capability, but the
+   registry intersects it with a hard ceiling (`telegram = {watch, instruct}`), so a config typo cannot grant
+   approvals over a chat (F-708).
+3. **Redaction lives in the bus fan-out, before the subscriber.** A transport therefore cannot forget it (I10),
+   and a future transport inherits it.
+4. **Transports render, they do not decide.** What a message says (which session, which state word) comes from the
+   ViewModel; the transport only formats it for its medium.
+
+### Telegram transport, concretely
+
+- **Loop:** `getUpdates{offset: last+1, timeout: 25, allowed_updates: ["message","callback_query"]}`, one
+  goroutine per bridge, exponential backoff 1 s → 60 s. `409 Conflict` (another poller with the same token) stops
+  the transport with a named error instead of fighting for updates; `429` honours `retry_after`. `deleteWebhook`
+  runs once at enable, to clear a stale webhook left by an earlier tool — the bridge itself never sets one.
+- **Commands the bot understands:** `/start` (prints the guide's next step), `/whoami` (returns the numeric user
+  id — the only way the operator can learn it), `/status` (sessions as one line each), `/s <sid> <text>` (instruct
+  an owned session), `/off` (stop all notifications). `/approve` is answered with
+  `approval_not_available_on_transport` (F-708).
+- **Output discipline:** one message per event, ≤ 4096 characters, HTML-escaped, status lines edited in place
+  rather than appended, and only the redacted one-line tail (F-707). No file contents, no diffs, no prompts.
+- **Token handling:** `~/.controltower127/secrets/telegram.token`, owner-only file, read once at start, never
+  logged, redacted if it ever appears in agent output. `doctor` reports the file's permission and the bot's
+  `getMe` identity so the operator can see which bot the token belongs to.
+- **The platform constraint that shapes the UX:** a bot cannot start a conversation — the operator must message it
+  first — so the guide's step ③ cannot be skipped, and a freshly created bot is silent until it happens. The UI
+  says exactly that instead of showing a spinner.
+
+Prior art: `Alireza29675/teamctl` ships a Telegram bot for the phone (`REFERENCE_ANALYSIS` prior-art table), which
+is evidence the shape is common, not evidence that its security model fits; ours differs by allowlist-first,
+outbound-only and no approvals.
 
 ---
 
@@ -321,8 +417,9 @@ lib/demo/      DemoBridge: same schema, scripted fixtures — required for store
 
 | Milestone | Scope | Gate script | Acceptance (machine-checked) |
 | --- | --- | --- | --- |
-| **M0 Observe** | Claude + Codex adapters, session registry, bus, `/api/sessions`, `/ws`, embedded cockpit-lite, config | `verify_m0.sh` | 2 fixture sessions discovered with correct `state`/`detail`; tail survives bridge restart; `netstat` == loopback only; fixture tree checksum unchanged; schema frames validate against `schema/ct127-v1.json` |
+| **M0 Observe** | Claude + Codex adapters, session registry, bus, `/api/sessions`, `/ws`, embedded cockpit-lite, config, plus the `Transport` registry and disclosure catalog with all three disclosures (`local_web` on, F-701/F-702) | `verify_m0.sh` | 2 fixture sessions discovered with correct `state`/`detail`; tail survives bridge restart; `netstat` == loopback only; fixture tree checksum unchanged; schema frames validate against `schema/ct127-v1.json`; the three disclosure strings are served and rendered verbatim; enabling without an acknowledgement returns `disclosure_required` |
 | **M1 Own + guard** | PTY launch (`ct127 up --launch claude`), command channel, port budget, loop detector, stop ladder, audit | `verify_m1.sh` | stub agent receives a command with window "hidden" (headless PTY); 6-repeat fixture stopped in ≤ 1 action past threshold; 3-turn budget fixture stopped; command log complete with results |
+| **M1.5 Telegram (optional)** | `internal/transport/telegram` plus the remaining guide content (F-703/F-704): outbound long-poll, allowlist, summary renderer, `/whoami` guide flow, notifications; no approvals (F-708) | `verify_m1_5.sh` | empty/malformed allowlist blocks before any request (I9); socket set unchanged and only `api.telegram.org` contacted (I8); a fake secret in session output never appears in an outbound body (I10); `/whoami`→allowlist→test message reaches `connected` against a fake Bot API; `disable` ends polling within `timeout+2 s` |
 | **M2 Phone** | Flutter app: pair, list, detail, approvals, guard; demo mode | `verify_m2.sh` + Flutter integration tests | demo flows green on device; approval replay rejected; biometric gate mocked in tests; reconnect replays from `since_seq` |
 | **M3 Robot hand** | Windows UIA helper, target verification, abort-not-guess | `verify_m3.sh` | types into the right field with the window 50 % covered; refuses (`target_not_verified`) when hidden; 125 %/150 % DPI tested |
 | **M4 Rooms** | two agents, shared turn budget, handoff | `verify_m4.sh` | room task completes; room budget respected; handoff recorded |
@@ -363,11 +460,17 @@ A **stub agent** binary (`testdata/stubagent`) speaks a scripted transcript: pri
 | `internal/bus` + `httpapi` + auth | ≤ 1,800 | stdlib http, one WS lib |
 | `internal/guard` + `approve` | ≤ 1,200 | invariants live here |
 | `internal/pty` + `command` + `hookinstall` | ≤ 1,300 | |
+| `internal/transport/*` | ≤ 900 | localweb 250 · wsapp 250 · telegram 400 · disclosure + registry 150 |
 | `cmd/` + config + doctor | ≤ 700 | |
 | `web/` (cockpit-lite) | ≤ 1,200 | HTML/CSS/JS, no framework |
-| **Total** | **≤ 7,700** | vs. 110,084 lines inherited by forking the reference |
+| **Total** | **≤ 8,600** | vs. 110,084 lines inherited by forking the reference |
 
 Rules: a PR that adds a module must delete or shrink another; generated files are excluded; `scripts/loc_budget.sh` is the referee.
+
+The **+900** over v0.2 is the only budget increase and it is meant to *replace* a separate push relay (Q6): a
+self-hosted ntfy/Gotify relay plus its deployment docs and failure modes would cost more, and this transport is
+optional and deletable the day the app's own push route lands. The dependency cap (≤ 7) is unchanged — the
+Telegram transport is stdlib `net/http` + `encoding/json`, nothing new.
 
 ---
 
@@ -380,9 +483,10 @@ Rules: a PR that adds a module must delete or shrink another; generated files ar
 | Q3 | Is there a reliable "turn" signal across agents? | **Answered per agent, E1** (§7.1); Gemini and Antigravity need the "no tool call ends the turn" rule. | Fixture-based E2 in M0. |
 | Q4 | Windows UIA vs macOS AX for field verification | Open | M3 harness; test 125 %/150 % DPI |
 | Q5 | Push without a cloud | **Still open** | §13 Q6 below |
-| Q6 | Which background-push route? (a) WS-only foreground; (b) self-hosted relay (ntfy/Gotify); (c) direct APNs with our own key; (d) Telegram bot as a stopgap | Open — every option leaks *something* (metadata to Apple, or a bot token to Telegram) | 1-day spike: measure delivery latency and what each third party can see; decide with the user, not for them |
+| Q6 | Which background-push route? (a) WS-only foreground; (b) self-hosted relay (ntfy/Gotify); (c) direct APNs with our own key; (d) Telegram bot as a stopgap | **Partly settled in v0.3:** (d) is promoted from "stopgap" to an official *optional* transport (F-701…F-709, `enabled=false`). It does **not** close the question: it delivers off-LAN notification but only after the operator messages the bot first, and it moves metadata to Telegram. For the app's own push route the choice remains open. | Ship (d) as optional (M1.5) and keep the 1-day spike for (a)–(c): measure delivery latency and what each third party can see; decide with the user, not for them |
 | Q7 | Do we ship the "pixel" skin in v1? | Open (product taste) | Design it, ship after `cockpit`; it must land only in `app/lib/skins/**` |
 | Q8 | Do we support attaching to a terminal the user already opened? | **Open and expensive** — the reference does not, and OS-level attach is platform-specific | Defer past M4; the product route is "launch through the tower" |
+| Q9 | Should approvals ever be answerable over Telegram? | It would break F-402 (biometric on the paired device) and put a decision on a chat the operator may open in a café. | v0.3: no (F-708). Revisit only with a second factor the operator physically holds (e.g. a one-time code shown on the host). |
 
 ---
 
@@ -393,6 +497,7 @@ Rules: a PR that adds a module must delete or shrink another; generated files ar
 | **P0 Spike** | 0.5–1 day | `cmd/ct127 up` + one adapter (Claude) + a JSON dump; first E2 evidence | manual, written into `docs/EVIDENCE.md` |
 | **P1 M0** | 3–4 days | observe Claude + Codex, bus, cockpit-lite, `/api/sessions`, config | `verify_m0.sh` |
 | **P2 M1** | 4–6 days | owned PTY, command channel, guard, audit | `verify_m1.sh` |
+| **P2.5 M1.5** | 1–2 days | optional Telegram transport: disclosure, allowlist, long-poll, notify + instruct (no approvals) | `verify_m1_5.sh` |
 | **P3 M2** | 1–2 weeks | Flutter app + demo mode + approvals | `verify_m2.sh` + device tests |
 | **P4 M3** | 1 week, risk-gated | robot hand (Windows first) | `verify_m3.sh` |
 | **P5 M4** | open | rooms | `verify_m4.sh` |
@@ -416,4 +521,5 @@ Each PR description must include: the budget table, bench numbers if the hot pat
 - **정직한 한계:** 브릿지가 직접 띄운 세션만 지시·정지할 수 있습니다. 관찰만 하는 세션은 `cannot_stop`으로 표시하고 푸시로 알립니다. Antigravity는 관찰만(M3에서 로봇 손), Grok은 형식이 문서 기반이라 실측 전까지 "미검증"으로 표기합니다.
 - **가드:** 턴 예산 40, 토큰 예산 20만(측정 가능한 Claude만), 6회 반복 시그니처 감지 → 정지 사다리(중단 신호 → 5초 → 프로세스 종료, 관찰 세션은 알림만). 인자 대신 해시만 저장해 프롬프트 유출을 막습니다.
 - **게이트:** M0~M4마다 `scripts/verify_<m>.sh`가 Windows·Linux에서 0으로 끝나야 완료이고, 요약 한 줄과 증거 블록을 남깁니다. 증거 등급 E0~E3을 그대로 씁니다.
-- **지금 결정이 필요한 것:** ① 첫 화면 스킨(관제탑/카드/픽셀/터미널), ② M0에 먼저 붙일 에이전트 순서(Claude→Antigravity→Codex→Gemini→Grok 추천), ③ Go vs Node 최종 확인, ④ 폰 백그라운드 알림 경로(Q6).
+- **리모컨 연결(transport, v0.3):** 세 갈래 문은 모두 같은 버스(`ct127/v1`)의 **클라이언트**입니다 — ① `local_web`(기본, `127.0.0.1`, 프로세스 밖으로 나가지 않음) ② `lan_app`(LAN/Tailscale + 기기 토큰) ③ `telegram`(선택, `api.telegram.org`로 **아웃바운드 롱폴링만**). 켜는 유일한 문은 **고지 확인**(`Enable(ack)`)이고, 설정 파일만 고쳐서는 `needs_ack`으로 멈춥니다. 텔레그램은 **허용목록 없으면 폴링 0회**, **승인 불가**(F-402 생체인증 유지), 예산 +900줄은 별도 푸시 릴레이(Q6)를 대신하는 것으로 봅니다.
+- **지금 결정이 필요한 것:** ① 첫 화면 스킨(관제탑/카드/픽셀/터미널), ② M0에 먼저 붙일 에이전트 순서(Claude→Antigravity→Codex→Gemini→Grok 추천), ③ Go vs Node 최종 확인, ④ 폰 백그라운드 알림 경로(Q6), ⑤ 텔레그램을 승인까지 확장할지(Q9, 추천: 아니오).
