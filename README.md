@@ -9,7 +9,7 @@ summary crosses, through Telegram's own servers, with your acknowledgement first
 
 The `127` in the name is `127.0.0.1`: this is a tool built to stay on localhost first.
 
-> **Status: planning (v0.3).** This repository holds the product definition and will carry the open-source
+> **Status: planning (v0.3.1).** This repository holds the product definition and will carry the open-source
 > PC bridge. No runnable code has been published yet. `PRD.md` is the source of truth for scope;
 > `docs/REFERENCE_ANALYSIS.md` records what existing tools actually do (read from their source), and
 > `docs/IMPLEMENTATION_PLAN.md` is the architecture, stack and milestone plan.
@@ -62,9 +62,9 @@ budget, detects repeated identical actions (loop signature), and stops the sessi
 of letting it run all night.
 
 **4. Approve — push to your phone.**
-When an agent asks for permission or a budget threshold is hit, the mobile remote gets a push notification and
-you approve or deny from the lock screen: biometric (Face ID / fingerprint) confirmation, no plaintext token
-sitting in a notification.
+When an agent asks for permission or a budget threshold is hit, the remote gets a notification with the exact
+command and you approve or deny: biometric (Face ID / fingerprint) confirmation, no plaintext token sitting in a
+notification. The Telegram remote (M1) announces the request; the decision itself needs the app's biometric (M2).
 
 ## Three ways to connect — and what each one tells you first
 
@@ -141,11 +141,14 @@ distribution is a thin client over a documented local API.
 
 ## Roadmap
 
+Order set on 2026-12-07: **the Telegram bot comes first as a full remote; the Flutter app follows.** The bridge
+work the bot needs (launching sessions itself, turn/loop stop) ships with it.
+
 | Milestone | Scope |
 | --- | --- |
 | **M0 — Observation** | Session discovery + log tail for CLI agents; local web view; read-only API; transport selector with the three disclosures. |
-| **M1 — Radio & terminal** | Hook-based command injection for at least one agent; PTY driver; turn budget and loop break. |
-| **M1.5 — Telegram transport (optional)** | Telegram bot as a third transport: notify, watch, instruct owned sessions; allowlist fail-closed; no approvals. |
+| **M1 — Telegram remote (first)** | The bot as a working remote: disclosure + guide, allowlist fail-closed, notifications, watch, instruct owned sessions, turn/loop stop. Approvals stay in the app. |
+| **M1.5 — Radio & stop ladder** | Hook-based input (permission answers), escalation interrupt → pause → kill, guard opt-out. |
 | **M2 — Mobile remote** | Flutter app: session list, live output, command box, push approval, biometric lock, demo mode. |
 | **M3 — Robot hand** | Verified GUI automation for hook-less apps, with dry-run preview and failure reporting. |
 | **M4 — Multi-agent room** | Turn-limited, budget-limited rooms where several agents hand work to each other without runaway loops. |
@@ -166,7 +169,7 @@ Released under the [MIT License](LICENSE).
 
 - **보기**: 로컬 세션·로그·상태(작업 중 / 입력 대기 / 완료 / 멈춤)를 읽기 전용으로 확인
 - **말 걸기**: ① 터미널 stdin(가장 확실 — 단, 브릿지가 띄운 세션만) ② 무전기(에이전트 훅 — 지금은 승인 응답이 확실한 용도) ③ GUI만 있는 앱은 로봇 손(화면 UI 자동 입력, 대상 확인 실패 시 중단)
-- **리모컨 연결 선택**: ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 폰 앱(공용 포트 안 엶) ③ **선택형 텔레그램 봇**(Telegram 공식 서버 경유·요약/마스킹·User ID 허용목록 필수). 켜기 전에 **고지 → 가이드 → 명시적 확인**, 승인은 앱에서만
+- **리모컨 연결 선택**: ① 이 PC 브라우저(기본, 밖으로 안 나감) ② 같은 와이파이·개인 Tailscale의 폰 앱(공용 포트 안 엶) ③ **선택형 텔레그램 봇**(Telegram 공식 서버 경유·요약/마스킹·User ID 허용목록 필수). 켜기 전에 **고지 → 가이드 → 명시적 확인**, 승인은 앱에서만. **1차 구현은 텔레그램 봇(M1), 폰 앱은 그 다음(M2)**
 - **말리지 않게**: 턴·토큰 예산과 무한루프 감지로 자동 중단
 - **승인**: 권한 요청·예산 초과를 푸시로 받아 생체인증으로 승인
 - **안전**: 기본 `127.0.0.1` 바인딩, 원격은 본인이 만든 사설 터널(Tailscale 등) 경유, 텔레메트리 없음

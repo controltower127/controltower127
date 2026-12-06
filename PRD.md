@@ -1,10 +1,10 @@
-# ControlTower127 — Product Requirements Document (v0.3)
+# ControlTower127 — Product Requirements Document (v0.3.1)
 
 | | |
 | --- | --- |
 | **Product** | ControlTower127 |
 | **Repo** | `controltower127/controltower127` |
-| **Version** | v0.3 — planning baseline, 2026-12-07 (selectable remote transport: local web / LAN·Tailscale app / optional Telegram bot; see §5.7, §14) |
+| **Version** | v0.3.1 — planning baseline, 2026-12-07 (milestone order set: the Telegram remote is **M1**, first; the phone app stays M2; see §9, §14) |
 | **Owner** | `susudragon` (controltower127 org) |
 | **License** | MIT |
 | **Status** | Draft. No implementation yet. Every claim about feasibility below carries an evidence grade; unproven items are marked as assumptions, not facts. |
@@ -159,7 +159,7 @@ command log records both (§8), and the two must never be conflated in UI text, 
 | --- | --- | --- | --- |
 | `local_web` | **on** | `127.0.0.1`, in the host's own browser | only processes on this PC |
 | `lan_app` | off until the phone is paired (M2) | same Wi-Fi (local IP) or the operator's own Tailscale/WireGuard tunnel | devices inside that network or tailnet |
-| `telegram` | off (optional, M1.5) | HTTPS to `api.telegram.org`, long-polled outbound; no inbound port | Telegram (content and sender IDs), stored on Telegram's servers |
+| `telegram` | off (optional, **M1 — first remote**) | HTTPS to `api.telegram.org`, long-polled outbound; no inbound port | Telegram (content and sender IDs), stored on Telegram's servers |
 
 Canonical disclosure strings. The bridge **serves** these; the UI renders them verbatim and never retypes them.
 Korean is the source of truth; the English line is the translation, and both change together.
@@ -186,7 +186,7 @@ Korean is the source of truth; the English line is the translation, and both cha
 | --- | --- | --- |
 | F-701 | Onboarding and Settings list all three transports, each with its disclosure, its current state (`on` / `off` / `needs_ack` / `blocked` / `error`), and a link to its guide. `local_web` cannot be turned off — it is the recovery path when the app or the bot misbehaves. The others are off until enabled. | A fresh install shows `local_web` on and the other two off; turning `local_web` off is refused with `default_transport_required`; the selector's state matches `hello.transports` for every transport. |
 | F-702 | A transport cannot be enabled until its disclosure is shown and acknowledged **for the current disclosure version**. The rendered text must be byte-identical to what the bridge serves, and `disclosure_version` is bumped whenever any wording changes — an upgrade that changes the sentence re-asks. | `POST /api/transports/telegram/enable` without an acknowledgement returns `409 disclosure_required` with the text and version; after the acknowledgement the enable succeeds and `events/audit.jsonl` records `{transport, disclosure_version, at}`; bumping the version in a fixture makes the next start show the disclosure again and mark the transport `needs_ack`. |
-| F-703 | Every transport ships a numbered guide that names the failures a user actually hits. Telegram: ① @BotFather `/newbot` → name → **token**; ② paste it into `ct127 setup telegram` (written to `token_file`, owner-only); ③ open `t.me/<bot>` and send `/start` (bots cannot start a conversation, so this step is always the user's); ④ the bot answers with the numeric **User ID** (`/whoami`), and the bridge polls nothing until that ID is registered; ⑤ `ct127 setup telegram --add <id>`; ⑥ the bot sends one test message and the bridge reports `connected`. The guide is versioned with the disclosure and shown again when it changes. | The M1.5 gate walks the guide against a fake Bot API and reaches `connected`; skipping step ⑤ leaves the transport at `blocked: allowlist_missing` with the guide step number on screen. |
+| F-703 | Every transport ships a numbered guide that names the failures a user actually hits. Telegram: ① @BotFather `/newbot` → name → **token**; ② paste it into `ct127 setup telegram` (written to `token_file`, owner-only); ③ open `t.me/<bot>` and send `/start` (bots cannot start a conversation, so this step is always the user's); ④ the bot answers with the numeric **User ID** (`/whoami`), and the bridge polls nothing until that ID is registered; ⑤ `ct127 setup telegram --add <id>`; ⑥ the bot sends one test message and the bridge reports `connected`. The guide is versioned with the disclosure and shown again when it changes. | The M1 gate walks the guide against a fake Bot API and reaches `connected`; skipping step ⑤ leaves the transport at `blocked: allowlist_missing` with the guide step number on screen. |
 | F-704 | The other two guides exist and are as concrete. `local_web`: open `http://127.0.0.1:8787` on the host — no pairing, no phone. `lan_app`: install the app, pair by QR/token (F-506), then pick same Wi-Fi (the host's LAN IP, shown by `ct127 status`) or Tailscale (the tailnet name); the guide names the Windows firewall prompt and the "phone and PC on different Wi-Fi or VPN" failure by name. | Both guides are served per transport; a deliberate wrong-address attempt in the M2 gate shows the guide's diagnosis line instead of a bare timeout. |
 | F-705 | The Telegram transport makes **outbound** HTTPS requests only — long-poll `getUpdates` (with `timeout`) and `sendMessage`. It opens no listener, sets no webhook, and the bridge never calls `setWebhook`. | Socket enumeration after enabling Telegram equals the enumeration before it (`ss -ltn` / `netstat -ano` diff empty); the fake Bot API receives only `getUpdates` and `sendMessage`; no webhook is registered. |
 | F-706 | `transport.telegram.allowed_user_ids` must be non-empty and numeric **before any polling begins**. Empty or malformed → the transport refuses to start with `telegram_allowlist_missing` and the rest of the bridge keeps running. A message from an ID not on the list is dropped and counted, logged as `telegram_rejected` **without its text**, answered once with "등록되지 않은 사용자입니다", then ignored for the rest of the session. | With an empty allowlist, no `getUpdates` call is made and `hello.transports.telegram.state == blocked`; a stranger's message never appears in `/api/sessions/{id}/commands` and its text never appears in the log. |
@@ -244,8 +244,8 @@ Device    { id, name, token_hash, paired_at, last_seen_at, transports: [local_we
 | Milestone | Scope | Gate |
 | --- | --- | --- |
 | **M0 Observation** | F-101…F-105, F-601, F-701/F-702 (transport selector + the three disclosures, `local_web` on), local web view | `verify_m0`: discovers 2 sessions, tails both, classifies states, survives restart, `ss -ltn` shows only 127.0.0.1, all three disclosure strings are served and rendered verbatim, enabling without acknowledgement is refused |
-| **M1 Radio & terminal + guard** | F-201, F-202, F-204, F-205, F-301…F-304 | `verify_m1`: instruction delivered with window hidden; loop fixture stopped; budget fixture stopped; command log complete |
-| **M1.5 Telegram transport (optional)** | F-603, F-703, F-705…F-709: `internal/transport/telegram` as an optional client of `ct127/v1` — watch, instruct (owned PTY), guard notifications; no approvals (F-708) | `verify_m1_5`: empty allowlist refuses to poll; socket set unchanged; captured outbound bodies carry no fake secret; `/whoami` → allowlist → test-message guide reaches `connected` against a fake Bot API; disabling stops polling |
+| **M1 Telegram remote (first)** | F-603, F-703, F-705…F-709, plus the minimum the remote needs to be real: owned PTY launch and command channel (F-202, F-204, F-205), guard detection and notification (F-301, F-302, F-305) with an interrupt-only stop. `internal/transport/telegram` is a client of `ct127/v1` — watch, instruct, notify; **no approvals** (F-708), which stay with the app in M2. | `verify_m1`: empty or malformed allowlist refuses to poll; socket set unchanged and only `api.telegram.org` contacted; captured outbound bodies carry no fake secret; `/whoami` → allowlist → test message reaches `connected` against a fake Bot API; a one-line instruction from the bot reaches an owned PTY session; the 6-repeat fixture and the 3-turn budget fixture are stopped and announced; command rows carry `transport: telegram`; disabling stops polling |
+| **M1.5 Radio & stop ladder** | F-201 (hook-based radio — today: answering a permission prompt), F-303 (escalation: interrupt → 5 s → pause/kill, transcript tail first), F-304 (guard opt-out). This removes the interrupt-only ceiling M1 carries. | `verify_m1_5`: a radio hook answer unblocks a stubbed agent with the window hidden; escalation reaches pause and then kill with each step logged and its outcome; opt-out recorded as a control action |
 | **M2 Mobile remote** | F-501…F-506, F-704 (`lan_app` guide + acknowledgement), transport selector in the app, push, F-305 | `verify_m2`: demo-mode flows on device; push received; approval replay rejected |
 | **M3 Robot hand** | F-203 + verification harness | `verify_m3`: lands in target field with window partly covered; refuses when hidden |
 | **M4 Multi-agent room** | turn-limited rooms, budget handoff | `verify_m4`: two agents complete a task in a room without exceeding the room budget |
@@ -278,7 +278,7 @@ conversation, the intermediary server carries the traffic, the token equals cont
 | Q4 | Windows accessibility vs macOS AX: does field verification hold under scaling and RDP? | F-203's abort-not-guess promise. | Test on Windows 125%/150% scaling and one macOS external display. |
 | Q5 | Push without a cloud: local-network push (e.g. UnifiedPush/APNs via a thin relay) — which is acceptable under "no account" goal? | F-305/F-503 conflict with §3 non-goals. | Pick the least-cloud design that still notifies when the phone is off-LAN; record the trade-off. |
 | Q6 | Should approvals be answerable over Telegram, or stay app-only? | F-402 promises a biometric on the paired device; Telegram has none. Relaxing F-402 is a product decision, not an implementation detail. | v0.3 default is app-only (F-708). If the operator wants more, the cheapest honest option is "announce over Telegram with the exact command, decide in the app by deep link" (≈1 day). |
-| Q7 | Does the Telegram transport answer Q5 (background push)? | It does deliver off-LAN notifications today, but only after the operator messages the bot first, and the content then sits on Telegram's servers. | Treat it as an *optional notifier*, not as the answer to Q5: it moves metadata to Telegram instead of Apple. Measure both before choosing the app's push route. |
+| Q7 | Does the Telegram transport answer Q5 (background push)? | **Answered for the first release (v0.3.1):** the operator chose the bot as M1, so off-LAN notification ships through Telegram and its metadata trade-off is accepted knowingly. The app's own push route is re-examined in M2. | Nothing is lost by shipping the bot first; keep the 1-day (a)–(c) comparison for M2. |
 
 **Spike (0.5–1 day):** a single script that (a) starts one agent under a PTY, (b) tails it to a local page,
 (c) injects one line via stdin, (d) counts and logs turns, (e) prints `ss -ltn` to prove loopback-only.
@@ -310,13 +310,28 @@ Its output is the first real evidence for M0 and the first thing to publish in t
 - **안전 원칙**: 기본 `127.0.0.1` 바인딩, 원격은 사설 터널 경유, 입력 채널은 세션별 명시 허용,
   로봇 손은 대상 창 검증 실패 시 입력하지 않고 중단, 승인은 1회용·만료 시 거절.
   텔레그램 전송로는 **아웃바운드 롱폴링만**(인바운드 포트 없음), **허용목록 없으면 기동 거부**.
-- **현재 상태**: v0.3 기획(E0). 레퍼런스 분석(`docs/REFERENCE_ANALYSIS.md`)과 구현 계획(`docs/IMPLEMENTATION_PLAN.md`)을 마쳤고,
+- **현재 상태**: v0.3.1 기획(E0). 레퍼런스 분석(`docs/REFERENCE_ANALYSIS.md`)과 구현 계획(`docs/IMPLEMENTATION_PLAN.md`)을 마쳤고,
   구현 전이며, 가장 먼저 할 일은 M0 스파이크(Claude 관찰 → 상태 판별 → 루프백 확인)를 돌려 첫 E2 증거를 만드는 것.
+- **구현 순서(2026-12-07 확정)**: M0 스파이크 → **M1 텔레그램 봇 리모컨(1차 구현 대상)** → M1.5 무전기·정지 사다리
+  → M2 폰 앱(승인·푸시) → M3 로봇 손 → M4 방. **폰 앱보다 텔레그램 봇이 먼저**이며, 텔레그램이 쓸 수 있도록
+  브릿지가 띄운 세션용 PTY 명령 통로와 가드 알림은 M1에 함께 들어갑니다(승인은 여전히 M2 앱).
 - **다음 단계**: 구현 계획 §3(Go 단일 바이너리)·§9(스킨 분리)·§10(M0 게이트)을 확인하고, 첫 PR 3개(§14)를 올리는 것.
 
 ---
 
 ## §14 Changelog
+
+### v0.3.1 — 2026-12-07
+
+- **Milestone order changed by the operator's decision.** The Telegram bot remote is now **M1 — the first
+  implementation target**, ahead of the Flutter app. The former M1 (radio & terminal + guard) is split rather
+  than dropped: the minimum the remote needs to be real — owned PTY command channel, guard detection and
+  notification, interrupt-only stop — moves into M1; the radio hook, the stop ladder's escalation and the guard
+  opt-out become **M1.5**.
+- The phone app stays **M2**, and approvals stay there: the Telegram transport still cannot answer them (F-708).
+- `verify_m1` now names the Telegram gate and `verify_m1_5` the radio/stop-ladder gate. No gate script exists yet,
+  so nothing is renamed on disk.
+- §5.7's table and F-703's acceptance now say M1; no requirement text otherwise changed.
 
 ### v0.3 — 2026-12-07
 
@@ -335,7 +350,7 @@ Its output is the first real evidence for M0 and the first thing to publish in t
 - Evidence: the Telegram Bot API behaviour cited in §5.7 / T-7 is **E1** (read from `core.telegram.org`: updates
   arrive by `getUpdates` long polling, a webhook and polling are mutually exclusive, bots cannot start
   conversations, the intermediary server carries the communication, and the token is full control). Nothing
-  about the transport has been run — it stays **E0** until `verify_m1_5` exists.
+  about the transport has been run — it stays **E0** until its gate exists (`verify_m1` as of v0.3.1).
 
 ### v0.2 — 2026-12-06
 

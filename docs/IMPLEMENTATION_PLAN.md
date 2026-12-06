@@ -1,8 +1,8 @@
-# Implementation Plan — ControlTower127 v0.3
+# Implementation Plan — ControlTower127 v0.3.1
 
 | | |
 | --- | --- |
-| **Version** | v0.3 — 2026-12-07 (adds the optional Telegram transport to the architecture, guards, budget and gates) |
+| **Version** | v0.3.1 — 2026-12-07 (milestone order set: the Telegram remote is M1 and ships first; radio & stop ladder becomes M1.5) |
 | **Status** | Planning baseline. No implementation yet. Every claim carries an evidence grade (§2.3); nothing here is E2+ until a gate runs. |
 | **Companion** | `docs/REFERENCE_ANALYSIS.md` (what the references do, verified by reading their code) and `PRD.md` (requirements IDs F-101…F-602). |
 | **Scope of this document** | Architecture, technology choice, module contracts, guard and security design, skin system, milestones and gates, test strategy, code budget, first PRs. |
@@ -418,8 +418,8 @@ lib/demo/      DemoBridge: same schema, scripted fixtures — required for store
 | Milestone | Scope | Gate script | Acceptance (machine-checked) |
 | --- | --- | --- | --- |
 | **M0 Observe** | Claude + Codex adapters, session registry, bus, `/api/sessions`, `/ws`, embedded cockpit-lite, config, plus the `Transport` registry and disclosure catalog with all three disclosures (`local_web` on, F-701/F-702) | `verify_m0.sh` | 2 fixture sessions discovered with correct `state`/`detail`; tail survives bridge restart; `netstat` == loopback only; fixture tree checksum unchanged; schema frames validate against `schema/ct127-v1.json`; the three disclosure strings are served and rendered verbatim; enabling without an acknowledgement returns `disclosure_required` |
-| **M1 Own + guard** | PTY launch (`ct127 up --launch claude`), command channel, port budget, loop detector, stop ladder, audit | `verify_m1.sh` | stub agent receives a command with window "hidden" (headless PTY); 6-repeat fixture stopped in ≤ 1 action past threshold; 3-turn budget fixture stopped; command log complete with results |
-| **M1.5 Telegram (optional)** | `internal/transport/telegram` plus the remaining guide content (F-703/F-704): outbound long-poll, allowlist, summary renderer, `/whoami` guide flow, notifications; no approvals (F-708) | `verify_m1_5.sh` | empty/malformed allowlist blocks before any request (I9); socket set unchanged and only `api.telegram.org` contacted (I8); a fake secret in session output never appears in an outbound body (I10); `/whoami`→allowlist→test message reaches `connected` against a fake Bot API; `disable` ends polling within `timeout+2 s` |
+| **M1 Telegram remote (first)** | `internal/transport/telegram` plus what the remote needs to be real: `Transport` registry + disclosure catalog (F-701…F-703), owned PTY launch and command channel (F-202/F-204/F-205), guard detection + notification (F-301/F-302/F-305) with interrupt-only stop, `/whoami` guide flow; no approvals (F-708) | `verify_m1.sh` | empty/malformed allowlist blocks before any request (I9); socket set unchanged and only `api.telegram.org` contacted (I8); a fake secret in session output never appears in an outbound body (I10); `/whoami`→allowlist→test message reaches `connected` against a fake Bot API; one instruction from the bot lands in an owned PTY session; 6-repeat and 3-turn fixtures stopped and announced; `disable` ends polling within `timeout+2 s` |
+| **M1.5 Radio & stop ladder** | Hook-based radio (F-201), escalation interrupt → 5 s → pause/kill with the transcript tail captured first (F-303), guard opt-out (F-304), audit | `verify_m1_5.sh` | radio answer unblocks a stubbed agent with the window hidden; escalation reaches pause then kill, each step logged with its outcome; opt-out recorded as a control action |
 | **M2 Phone** | Flutter app: pair, list, detail, approvals, guard; demo mode | `verify_m2.sh` + Flutter integration tests | demo flows green on device; approval replay rejected; biometric gate mocked in tests; reconnect replays from `since_seq` |
 | **M3 Robot hand** | Windows UIA helper, target verification, abort-not-guess | `verify_m3.sh` | types into the right field with the window 50 % covered; refuses (`target_not_verified`) when hidden; 125 %/150 % DPI tested |
 | **M4 Rooms** | two agents, shared turn budget, handoff | `verify_m4.sh` | room task completes; room budget respected; handoff recorded |
@@ -483,7 +483,7 @@ Telegram transport is stdlib `net/http` + `encoding/json`, nothing new.
 | Q3 | Is there a reliable "turn" signal across agents? | **Answered per agent, E1** (§7.1); Gemini and Antigravity need the "no tool call ends the turn" rule. | Fixture-based E2 in M0. |
 | Q4 | Windows UIA vs macOS AX for field verification | Open | M3 harness; test 125 %/150 % DPI |
 | Q5 | Push without a cloud | **Still open** | §13 Q6 below |
-| Q6 | Which background-push route? (a) WS-only foreground; (b) self-hosted relay (ntfy/Gotify); (c) direct APNs with our own key; (d) Telegram bot as a stopgap | **Partly settled in v0.3:** (d) is promoted from "stopgap" to an official *optional* transport (F-701…F-709, `enabled=false`). It does **not** close the question: it delivers off-LAN notification but only after the operator messages the bot first, and it moves metadata to Telegram. For the app's own push route the choice remains open. | Ship (d) as optional (M1.5) and keep the 1-day spike for (a)–(c): measure delivery latency and what each third party can see; decide with the user, not for them |
+| Q6 | Which background-push route? (a) WS-only foreground; (b) self-hosted relay (ntfy/Gotify); (c) direct APNs with our own key; (d) Telegram bot as a stopgap | **Settled in v0.3.1 for the first release:** the operator chose (d) — the bot is **M1** and the phone app moves behind it. It still moves metadata to Telegram and needs the operator to message the bot first, so it remains the first *transport*, not the permanent answer for the app's own push. | Ship (d) as M1, then revisit (a)–(c) with the app in M2 |
 | Q7 | Do we ship the "pixel" skin in v1? | Open (product taste) | Design it, ship after `cockpit`; it must land only in `app/lib/skins/**` |
 | Q8 | Do we support attaching to a terminal the user already opened? | **Open and expensive** — the reference does not, and OS-level attach is platform-specific | Defer past M4; the product route is "launch through the tower" |
 | Q9 | Should approvals ever be answerable over Telegram? | It would break F-402 (biometric on the paired device) and put a decision on a chat the operator may open in a café. | v0.3: no (F-708). Revisit only with a second factor the operator physically holds (e.g. a one-time code shown on the host). |
@@ -496,19 +496,23 @@ Telegram transport is stdlib `net/http` + `encoding/json`, nothing new.
 | --- | --- | --- | --- |
 | **P0 Spike** | 0.5–1 day | `cmd/ct127 up` + one adapter (Claude) + a JSON dump; first E2 evidence | manual, written into `docs/EVIDENCE.md` |
 | **P1 M0** | 3–4 days | observe Claude + Codex, bus, cockpit-lite, `/api/sessions`, config | `verify_m0.sh` |
-| **P2 M1** | 4–6 days | owned PTY, command channel, guard, audit | `verify_m1.sh` |
-| **P2.5 M1.5** | 1–2 days | optional Telegram transport: disclosure, allowlist, long-poll, notify + instruct (no approvals) | `verify_m1_5.sh` |
+| **P2 M1** | 5–7 days | **Telegram remote first:** transport registry + disclosure, owned PTY + command channel, guard detect/notify, interrupt-only stop, telegram adapter | `verify_m1.sh` |
+| **P2.5 M1.5** | 2–3 days | radio hook, stop-ladder escalation, guard opt-out | `verify_m1_5.sh` |
 | **P3 M2** | 1–2 weeks | Flutter app + demo mode + approvals | `verify_m2.sh` + device tests |
 | **P4 M3** | 1 week, risk-gated | robot hand (Windows first) | `verify_m3.sh` |
 | **P5 M4** | open | rooms | `verify_m4.sh` |
 
 Antigravity and Grok adapters slot into M0's structure right after Claude + Codex; Antigravity first if the user wants his daily driver sooner (`REFERENCE_ANALYSIS §3.4` gives the formats).
 
-### First three PRs
+### First PRs, in order (M1 = Telegram remote)
 
 1. **`feat(m0): bridge skeleton + claude adapter + schema`** — `cmd/ct127`, `internal/session`, `internal/bus`, `internal/adapter/claude` (transcript tail only), `schema/ct127-v1.json`, `/api/sessions`, `/ws` hello+state, `verify_m0.sh` with the stub agent (1 session). Deletes nothing, adds ~1,900 lines; budget table updated in the same PR.
-2. **`feat(m0): codex adapter + restart replay + cockpit-lite`** — second adapter, ring-buffer replay on `since_seq`, embedded web skin, `bench/` table.
-3. **`feat(m1): owned PTY + command channel`** — `internal/pty`, `internal/command`, `ct127 up --launch claude`, `target_not_verified` path, audit log. Gate: `verify_m1` part 1.
+2. **`feat(m0): codex adapter + restart replay + cockpit-lite + transport registry`** — second adapter, ring-buffer replay on `since_seq`, embedded web skin, the `Transport` registry and disclosure catalog with all three strings and their acknowledgement gate (F-701/F-702), `bench/` table.
+3. **`feat(m1): owned PTY + command channel`** — `internal/pty`, `internal/command`, `ct127 up --launch claude`, `target_not_verified` path, audit log. This is the Telegram remote's hands; it is a prerequisite, not a detour.
+4. **`feat(m1): telegram transport`** — `internal/transport/telegram` (long-poll, allowlist fail-closed, summary renderer, `/whoami` guide flow, guard notifications), `verify_m1.sh`.
+
+If the operator wants the bot in hand sooner, PRs 3 and 4 may land as one ~2,300-line PR; the risk does not grow,
+because the transport stays `enabled=false` until the allowlist step of its guide is completed in the running bridge.
 
 Each PR description must include: the budget table, bench numbers if the hot path changed, the evidence grade of new claims, and which invariant tests were added.
 
@@ -522,4 +526,5 @@ Each PR description must include: the budget table, bench numbers if the hot pat
 - **가드:** 턴 예산 40, 토큰 예산 20만(측정 가능한 Claude만), 6회 반복 시그니처 감지 → 정지 사다리(중단 신호 → 5초 → 프로세스 종료, 관찰 세션은 알림만). 인자 대신 해시만 저장해 프롬프트 유출을 막습니다.
 - **게이트:** M0~M4마다 `scripts/verify_<m>.sh`가 Windows·Linux에서 0으로 끝나야 완료이고, 요약 한 줄과 증거 블록을 남깁니다. 증거 등급 E0~E3을 그대로 씁니다.
 - **리모컨 연결(transport, v0.3):** 세 갈래 문은 모두 같은 버스(`ct127/v1`)의 **클라이언트**입니다 — ① `local_web`(기본, `127.0.0.1`, 프로세스 밖으로 나가지 않음) ② `lan_app`(LAN/Tailscale + 기기 토큰) ③ `telegram`(선택, `api.telegram.org`로 **아웃바운드 롱폴링만**). 켜는 유일한 문은 **고지 확인**(`Enable(ack)`)이고, 설정 파일만 고쳐서는 `needs_ack`으로 멈춥니다. 텔레그램은 **허용목록 없으면 폴링 0회**, **승인 불가**(F-402 생체인증 유지), 예산 +900줄은 별도 푸시 릴레이(Q6)를 대신하는 것으로 봅니다.
-- **지금 결정이 필요한 것:** ① 첫 화면 스킨(관제탑/카드/픽셀/터미널), ② M0에 먼저 붙일 에이전트 순서(Claude→Antigravity→Codex→Gemini→Grok 추천), ③ Go vs Node 최종 확인, ④ 폰 백그라운드 알림 경로(Q6), ⑤ 텔레그램을 승인까지 확장할지(Q9, 추천: 아니오).
+- **순서(2026-12-07 확정):** M0 스파이크 → **M1 텔레그램 봇 리모컨(1차)** → M1.5 무전기·정지 사다리 → M2 폰 앱(승인·푸시) → M3 로봇 손 → M4 방. 텔레그램이 쓸 수 있도록 **브릿지가 직접 띄우는 PTY 명령 통로와 가드 알림**을 M1에 묶었고, 승인은 텔레그램에 열지 않고 M2 앱에 남깁니다(F-708).
+- **지금 결정이 필요한 것:** ① 첫 화면 스킨(관제탑/카드/픽셀/터미널), ② M0에 먼저 붙일 에이전트 순서(Claude→Antigravity→Codex→Gemini→Grok 추천), ③ Go vs Node 최종 확인, ④ 텔레그램을 승인까지 확장할지(Q9, 추천: 아니오).
