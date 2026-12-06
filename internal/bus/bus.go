@@ -54,6 +54,10 @@ func New(max int) *Bus {
 // Open returns a bus that first loads frames from path (if it exists) and then
 // appends every new frame there. A damaged last line is ignored: the bridge must
 // start even with a half-written frame from a hard power loss.
+//
+// The file is never rotated in M0, so it grows with the installation (frames are
+// already redacted). Rotation and a bounded replay window land in M1 — see
+// OPEN-QUESTIONS.md O6.
 func Open(path string, max int) (*Bus, error) {
 	b := New(max)
 	if err := b.load(path); err != nil {
