@@ -188,7 +188,7 @@ That is a genuinely good safety posture: **the terminal remains the source of tr
 
 ### 5.4 No robot hand
 
-There is **no** screen capture, no synthetic input, no accessibility API use anywhere in the reference (`grep` for robot/screenshot/accessibility over `server/src`, `core/src`, `webview-ui/src` → no matches). The PRD's F-203 has no precedent here; it is new work with new risk.
+There is **no** screen capture, no synthetic input, no accessibility API use anywhere in the reference. `grep -ril "robot|screenshot|screen capture|accessibility|UIAutomation|AXUIElement|SendInput|nut.js|robotjs"` over `server/src`, `core/src`, `webview-ui/src` returns a single unrelated hit (a tune name in `webview-ui/src/music/tuneNames.ts`). The PRD's F-203 has no precedent here; it is new work with new risk.
 
 ---
 
